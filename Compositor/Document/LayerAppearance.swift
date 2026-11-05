@@ -85,39 +85,40 @@ extension EditorSession {
     var canEditAppearance: Bool { canEditLayers && selectedLayerIDs.count == 1 && activeLayer?.isGroup == false }
     /// A folder takes an opacity of its own, which dims everything inside it (see LayerOpacity);
     /// blending still belongs to each layer, so the rest of the appearance controls stay off for folders.
-    var canEditOpacity: Bool { canEditLayers && selectedLayerIDs.count == 1 && activeLayer != nil }
+    var canEditOpacity: Bool { canEditLayers && !selectedOpacityLayers.isEmpty }
+    private var selectedOpacityLayers: [ImageLayer] {
+        (document?.layers ?? []).filter { selectedLayerIDs.contains($0.id) }
+    }
+    /// Nil is a mixed selection; dragging or typing assigns one absolute value to every selected layer.
+    var selectedLayersOpacity: Double? {
+        let layers = selectedOpacityLayers
+        guard let first = layers.first, layers.allSatisfy({ $0.opacity == first.opacity }) else { return nil }
+        return first.opacity
+    }
     func beginOpacityEdit() {
-        guard canEditOpacity, opacityEditLayerID == nil, let id = activeLayerID else { return }
+        guard canEditOpacity, opacityEditLayerIDs == nil else { return }
         beginEdit("Layer Opacity")
-        opacityEditLayerID = id
+        opacityEditLayerIDs = Set(selectedOpacityLayers.map(\.id))
     }
     func finishOpacityEdit() {
-        guard opacityEditLayerID != nil else { return }
-        opacityEditLayerID = nil
+        guard opacityEditLayerIDs != nil else { return }
+        opacityEditLayerIDs = nil
         endEdit()
     }
-    func setLayerOpacity(_ opacity: Double) {
-        guard opacity.isFinite, canEditOpacity,
-              let id = opacityEditLayerID ?? activeLayerID,
-              let index = document?.layers.firstIndex(where: { $0.id == id }) else { return }
-        let standalone = opacityEditLayerID == nil
-        if standalone { beginEdit("Layer Opacity") }
-        document?.layers[index].opacity = min(1, max(0, opacity))
-        if standalone { endEdit() }
-    }
-    /// Sets every selected layer's opacity as one undo step. A selected folder takes the value too,
-    /// dimming its contents on top of their own opacity.
+    func setLayerOpacity(_ opacity: Double) { setSelectedLayersOpacity(opacity) }
+    /// Selected folders take the value too, multiplying their contents' own opacity as before.
     func setSelectedLayersOpacity(_ opacity: Double) {
-        guard opacity.isFinite, canEditLayers, let document else { return }
+        guard opacity.isFinite, canEditOpacity, let document else { return }
         let value = min(1, max(0, opacity))
+        let targets = opacityEditLayerIDs ?? selectedLayerIDs
         let indices = document.layers.indices.filter {
-            selectedLayerIDs.contains(document.layers[$0].id) && document.layers[$0].opacity != value
+            targets.contains(document.layers[$0].id) && document.layers[$0].opacity != value
         }
         guard !indices.isEmpty else { return }
-        finishOpacityEdit()
-        beginEdit("Layer Opacity")
+        let standalone = opacityEditLayerIDs == nil
+        if standalone { beginEdit("Layer Opacity") }
         for index in indices { self.document?.layers[index].opacity = value }
-        endEdit()
+        if standalone { endEdit() }
     }
     /// Shift-+ / Shift-−: the active layer's blend mode steps to the next or previous one in the
     /// blend menu's order, wrapping around, as one undo step.

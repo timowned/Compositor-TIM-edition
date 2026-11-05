@@ -116,7 +116,14 @@ private struct GIFLayerTimelineState {
 @Observable
 final class EditorSession {
     var skipsInitialClipboardCanvasSize = false
-    var document: CanvasDocument?
+    var document: CanvasDocument? {
+        willSet {
+            if document?.id != newValue?.id {
+                finishOpacityEdit()
+                visibilityIsolation = nil
+            }
+        }
+    }
     /// Runtime animation data keyed by the imported layer, so switching layers restores that GIF's timeline.
     private var gifTimelinesByLayerID: [UUID: GIFLayerTimelineState] = [:]
     private func gifTimeline(for layer: ImageLayer) -> GIFLayerTimelineState? {
@@ -750,7 +757,8 @@ final class EditorSession {
     @ObservationIgnored private var conversionContinuation: CheckedContinuation<Bool, Never>?
     /// Cancel pressed while a Photoshop file was still being read.
     @ObservationIgnored private var conversionCancelled = false
-    var opacityEditLayerID: UUID?
+    var opacityEditLayerIDs: Set<UUID>?
+    var visibilityIsolation: LayerVisibilityIsolation?
     var blendPreview: (layerID: UUID, mode: LayerBlendMode)?
     @ObservationIgnored var refreshCanvasPreview: (() -> Void)?
     var isMaskSelected = false {
@@ -770,7 +778,9 @@ final class EditorSession {
         displayed.mask = mask
         return displayed
     }
-    var selectedLayerIDs: Set<UUID> = []
+    var selectedLayerIDs: Set<UUID> = [] {
+        didSet { if selectedLayerIDs != oldValue { finishOpacityEdit() } }
+    }
     var activeLayerID: UUID? {
         didSet {
             if activeLayerID != oldValue { isMaskSelected = false }
@@ -790,11 +800,13 @@ final class EditorSession {
     func undo() {
         // Like Photoshop, the first Undo discards a pending gradient.
         if gradientEdit != nil { cancelGradient(); return }
+        finishOpacityEdit()
         guard canUndo, let snapshot = history.undo() else { return }
         restore(snapshot)
     }
 
     func redo() {
+        finishOpacityEdit()
         guard canRedo, let snapshot = history.redo() else { return }
         restore(snapshot)
     }
@@ -806,6 +818,7 @@ final class EditorSession {
         let changedCanvas = document?.id != snapshot.document?.id || document?.size != snapshot.document?.size
         let keepMaskTarget = isMaskSelected && activeLayerID == snapshot.activeLayerID
         document = snapshot.document
+        visibilityIsolation = snapshot.visibilityIsolation
         activeLayerID = snapshot.activeLayerID
         isMaskSelected = keepMaskTarget && activeLayer?.mask != nil
         if changedCanvas, let document { viewport.fit(documentSize: document.size) }
@@ -813,12 +826,12 @@ final class EditorSession {
 
     /// Nestable transaction boundary; future tools can group a complete gesture.
     func beginEdit(_ name: String) {
-        history.begin(name, document: document, selection: activeLayerID)
+        history.begin(name, document: document, selection: activeLayerID, visibilityIsolation: visibilityIsolation)
     }
 
     func endEdit() {
         if let before = history.endingEditBefore { keepLayerDepths(since: before) }
-        history.end(document: document, selection: activeLayerID)
+        history.end(document: document, selection: activeLayerID, visibilityIsolation: visibilityIsolation)
         gifTimelinesByLayerID = gifTimelinesByLayerID.filter { $0.value.source != nil }
     }
     var activeLayer: ImageLayer? { document?.layers.first { $0.id == activeLayerID } }
@@ -905,6 +918,7 @@ final class EditorSession {
     func toggleLayerVisibility(_ id: UUID) {
         guard canEditLayers, let index = document?.layers.firstIndex(where: { $0.id == id }) else { return }
         beginEdit(document?.layers[index].isVisible == true ? "Hide Layer" : "Show Layer")
+        visibilityIsolation = nil
         defer { endEdit() }
         document?.layers[index].isVisible.toggle()
     }
@@ -916,6 +930,7 @@ final class EditorSession {
         let ids = selectedLayerIDs.union([active.id])
         let visible = !active.isVisible
         beginEdit(visibilityTitle)
+        visibilityIsolation = nil
         defer { endEdit() }
         guard let layers = document?.layers else { return }
         document?.layers = layers.map { layer in
@@ -935,12 +950,14 @@ final class EditorSession {
         guard canEditLayers, let layer = document?.layers.first(where: { $0.id == id }) else { return nil }
         let visible = !layer.isVisible
         beginEdit(visible ? "Show Layer" : "Hide Layer")
+        visibilityIsolation = nil
         setVisibilityInSwipe(id, visible: visible)
         return visible
     }
     func setVisibilityInSwipe(_ id: UUID, visible: Bool) {
         guard let index = document?.layers.firstIndex(where: { $0.id == id }),
               document?.layers[index].isVisible != visible else { return }
+        visibilityIsolation = nil
         document?.layers[index].isVisible = visible
     }
     func endVisibilitySwipe() { endEdit() }

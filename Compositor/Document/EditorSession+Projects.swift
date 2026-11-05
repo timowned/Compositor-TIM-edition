@@ -32,6 +32,8 @@ extension EditorSession {
 
     /// Called only after the entire package has successfully validated and loaded.
     func installProject(_ snapshot: ProjectSnapshot, from url: URL) {
+        finishOpacityEdit()
+        visibilityIsolation = nil
         clearGIFTimeline()
         collapsedGroupIDs = []
         isMaskSelected = false

@@ -882,6 +882,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     private var maskWidth: NSLayoutConstraint!
     /// Fixed slots keep names aligned while the thumbnails inside take the canvas's shape.
     private let thumbnailSlot = NSLayoutGuide()
+    private var thumbnailGap: NSLayoutConstraint!
     private let maskSlot = NSLayoutGuide()
     private var thumbnailWidth: NSLayoutConstraint!
     private var thumbnailHeight: NSLayoutConstraint!
@@ -958,6 +959,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         addLayoutGuide(thumbnailSlot)
         addLayoutGuide(maskSlot)
         maskWidth = maskSlot.widthAnchor.constraint(equalToConstant: 0)
+        thumbnailGap = thumbnailSlot.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor, constant: -2)
         maskGap = maskSlot.leadingAnchor.constraint(equalTo: thumbnailSlot.trailingAnchor, constant: 5)
         thumbnailWidth = thumbnail.widthAnchor.constraint(equalToConstant: 36)
         thumbnailHeight = thumbnail.heightAnchor.constraint(equalToConstant: 36)
@@ -970,7 +972,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             indentation,
             disclosure.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
             disclosure.widthAnchor.constraint(equalToConstant: 16), disclosure.heightAnchor.constraint(equalToConstant: 24),
-            thumbnailSlot.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor, constant: -2),
+            thumbnailGap,
             thumbnailSlot.widthAnchor.constraint(equalToConstant: 36),
             thumbnailSlot.topAnchor.constraint(equalTo: topAnchor), thumbnailSlot.bottomAnchor.constraint(equalTo: topAnchor, constant: 52),
             thumbnail.centerXAnchor.constraint(equalTo: thumbnailSlot.centerXAnchor),
@@ -1020,6 +1022,11 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         // A folder steps its contents in by the same distance a clipping mask does; the two add up.
         indentation.constant = CGFloat(min(depth, 8)) * 24 + (layer.maskSourceID == nil ? 0 : 24)
         disclosure.isHidden = !layer.isGroup
+        // The 16 pt disclosure and the folder glyph's inset make a positive visible gap even
+        // with a -2 pt slot gap. Grow that visible gap by 40%, keeping each hierarchy's 24 pt step.
+        let chevronWidth = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.alignmentRect.width ?? 14.5
+        let visibleGap = (16 - chevronWidth) / 2 - 2 + (36 - 36 * 0.8) / 2
+        thumbnailGap.constant = layer.isGroup ? -2 + visibleGap * 0.4 : -2
         // While the panel filters, folders list themselves opened; the chevron says so, and collapsing
         // waits until the filter is off (toggling now would change nothing the list shows).
         disclosure.isEnabled = enabled && !session.isFilteringLayers
@@ -1086,6 +1093,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         } else { dimensions.toolTip = nil }
         eye.image = NSImage(systemSymbolName: layer.isVisible ? "eye" : "eye.slash", accessibilityDescription: nil)
         eye.setAccessibilityLabel("\(layer.isVisible ? "Hide" : "Show") \(layer.name)")
+        eye.toolTip = "Show or hide layer; Option-click to isolate or restore visibility"
         eye.isEnabled = enabled
         eye.layerID = layer.id
         eye.session = session
@@ -1109,7 +1117,8 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         let mask = session?.isMaskSelected == true
         thumbnail.layer?.borderColor = NSColor.controlAccentColor.cgColor
         maskThumbnail.layer?.borderColor = NSColor.controlAccentColor.cgColor
-        thumbnail.layer?.borderWidth = active && !mask ? 2 : 0
+        let isFolder = session?.document?.layers.first(where: { $0.id == layerID })?.isGroup == true
+        thumbnail.layer?.borderWidth = active && !mask && !isFolder ? 2 : 0
         maskThumbnail.layer?.borderWidth = active && mask ? 2 : 0
         // Shown alone on the canvas, the mask is outlined in white rather than the accent.
         if active, session?.maskAloneLayer?.id == layerID { maskThumbnail.layer?.borderColor = NSColor.white.cgColor }
@@ -1450,8 +1459,12 @@ private final class EyeSwipeButton: NSButton {
     var layerID: UUID?
     weak var session: EditorSession?
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled, let layerID, let session, let window,
-              let visible = session.beginVisibilitySwipe(layerID) else { return }
+        guard isEnabled, let layerID, let session, let window else { return }
+        if event.modifierFlags.contains(.option) {
+            session.toggleLayerIsolation(layerID)
+            return
+        }
+        guard let visible = session.beginVisibilitySwipe(layerID) else { return }
         // Showing or hiding a layer reloads its row, which can take this very button out of the list; tracking the
         // drag here, rather than waiting for mouseDragged and mouseUp to arrive, keeps the undo step from being left
         // open if it does.

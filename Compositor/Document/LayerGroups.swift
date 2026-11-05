@@ -140,7 +140,54 @@ nonisolated enum LayerOrder {
     }
 }
 
+/// Temporary eye isolation is history state, not part of the saved project format.
+struct LayerVisibilityIsolation {
+    let documentID: UUID
+    let targetID: UUID
+    let original: [UUID: Bool]
+    let isolated: [UUID: Bool]
+}
+
 extension EditorSession {
+    /// Option-clicking an eye isolates that layer through its ancestors. Folders keep their children's
+    /// own eye states, so hidden alternatives inside the folder stay hidden. The same eye restores all eyes.
+    func toggleLayerIsolation(_ id: UUID) {
+        guard canEditLayers, let document,
+              let target = document.layers.first(where: { $0.id == id }) else { return }
+        finishOpacityEdit()
+        let current = Dictionary(uniqueKeysWithValues: document.layers.map { ($0.id, $0.isVisible) })
+        // A different document, added/deleted layers, or a visibility change outside the eye controls
+        // must never restore stale state. Valid metadata survives Undo/Redo of isolate and restore.
+        let saved = visibilityIsolation.flatMap {
+            $0.documentID == document.id && current == $0.isolated ? $0 : nil
+        }
+        if let saved, saved.targetID == id, current == saved.isolated {
+            beginEdit("Restore Layer Visibility")
+            visibilityIsolation = nil
+            for index in document.layers.indices {
+                self.document?.layers[index].isVisible = saved.original[document.layers[index].id] ?? document.layers[index].isVisible
+            }
+            endEdit()
+            return
+        }
+        let original = saved?.original ?? current
+        var included: Set<UUID> = [id]
+        if target.isGroup { included.formUnion(descendantIDs(of: id)) }
+        let byID = Dictionary(uniqueKeysWithValues: document.layers.map { ($0.id, $0) })
+        var ancestors: Set<UUID> = [id]
+        var parent = target.parentID
+        while let next = parent, ancestors.insert(next).inserted { parent = byID[next]?.parentID }
+        let isolated = Dictionary(uniqueKeysWithValues: document.layers.map { layer in
+            (layer.id, ancestors.contains(layer.id) || (included.contains(layer.id) && original[layer.id] == true))
+        })
+        beginEdit("Isolate Layer")
+        visibilityIsolation = LayerVisibilityIsolation(documentID: document.id, targetID: id, original: original, isolated: isolated)
+        for index in document.layers.indices {
+            self.document?.layers[index].isVisible = isolated[document.layers[index].id] == true
+        }
+        endEdit()
+    }
+
     func selectLayers(_ ids: Set<UUID>, primary: UUID?) {
         effectSelection = nil
         if ids != selectedLayerIDs, !finishText() { return }

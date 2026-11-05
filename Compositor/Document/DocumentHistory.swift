@@ -9,6 +9,7 @@ final class DocumentHistory {
         let document: CanvasDocument?
         let activeLayerID: UUID?
         let revision: UUID
+        let visibilityIsolation: LayerVisibilityIsolation?
     }
     private struct Entry {
         let name: String
@@ -51,9 +52,9 @@ final class DocumentHistory {
         savedRevision = revision
     }
 
-    func begin(_ name: String, document: CanvasDocument?, selection: UUID?) {
+    func begin(_ name: String, document: CanvasDocument?, selection: UUID?, visibilityIsolation: LayerVisibilityIsolation? = nil) {
         if depth == 0 {
-            pending = Snapshot(document: document, activeLayerID: selection, revision: revision)
+            pending = Snapshot(document: document, activeLayerID: selection, revision: revision, visibilityIsolation: visibilityIsolation)
             pendingName = name
         }
         depth += 1
@@ -62,7 +63,7 @@ final class DocumentHistory {
     /// The document as it was when the edit now ending began, if this is its outermost `end`.
     var endingEditBefore: CanvasDocument? { depth == 1 ? pending?.document : nil }
 
-    func end(document: CanvasDocument?, selection: UUID?) {
+    func end(document: CanvasDocument?, selection: UUID?, visibilityIsolation: LayerVisibilityIsolation? = nil) {
         guard depth > 0 else { return }
         depth -= 1
         guard depth == 0, let before = pending else { return }
@@ -78,7 +79,7 @@ final class DocumentHistory {
             return
         }
         past.append(Entry(name: pendingName, before: before,
-            after: Snapshot(document: document, activeLayerID: selection, revision: revision)))
+            after: Snapshot(document: document, activeLayerID: selection, revision: revision, visibilityIsolation: visibilityIsolation)))
         future.removeAll()
         trim(current: document)
     }
