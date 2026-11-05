@@ -68,6 +68,10 @@ struct CompositorApp: App {
                         Task { await applicationDelegate.projects.open() }
                     }
                         .configuredKeyboardShortcut("o").disabled(!applicationDelegate.projects.canStart)
+                    Button("Open from Clipboard") {
+                        applicationDelegate.showEditor?()
+                        Task { await applicationDelegate.workspace.openFromClipboard() }
+                    }.disabled(!applicationDelegate.workspace.canOpenFromClipboard)
                     Menu("Open Recent") {
                         ForEach(RecentProjects.shared.urls, id: \.self) { url in
                             Button(url.deletingPathExtension().lastPathComponent) {
@@ -102,6 +106,11 @@ struct CompositorApp: App {
                         .configuredKeyboardShortcut("w", modifiers: [.command, .option, .shift])
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)
                     Divider()
+                    Button("Copy PNG") { Task { await session.copyCanvas(.png) } }
+                        .disabled(!session.canCopyCanvas || applicationDelegate.workspace.isManaging)
+                    Button("Copy JPEG") { Task { await session.copyCanvas(.jpeg) } }
+                        .disabled(!session.canCopyCanvas || applicationDelegate.workspace.isManaging)
+                    Divider()
                     Button("Close Project") {
                         if let window = applicationDelegate.projects.window {
                             Task { await applicationDelegate.projects.close(window) }
@@ -115,6 +124,7 @@ struct CompositorApp: App {
                     }
                     CommandGroup(after: .toolbar) {
                         Button("Search Commands…") {
+                            applicationDelegate.workspace.refreshClipboardAvailability()
                             CommandPaletteController.shared.toggle(session: session, over: applicationDelegate.projects.window)
                         }
                         .configuredKeyboardShortcut("f", modifiers: [.command])

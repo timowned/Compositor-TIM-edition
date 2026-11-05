@@ -143,9 +143,28 @@ actor ImageImporter {
 
     /// `flattenedPhotoshop`: a PSD or PSB with no layer records (only a background), read as its merged image.
     func decode(_ url: URL, remainingPixels: Int = DocumentLimits.documentPixelBudget, flattenedPhotoshop: Bool = false) throws -> ImportedImage {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw ImageImportError.unreadable
+        }
+        return try decode(source, name: url.deletingPathExtension().lastPathComponent,
+                          remainingPixels: remainingPixels, flattenedPhotoshop: flattenedPhotoshop)
+    }
+
+    /// Clipboard data goes through the same orientation, color conversion, precision and size checks as a file.
+    func decode(_ data: Data, name: String) throws -> (asset: ImportedImage, resolution: Double) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw ImageImportError.unreadable
+        }
+        let asset = try decode(source, name: name, remainingPixels: DocumentLimits.maxSurfacePixels)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let dpi = properties?[kCGImagePropertyDPIWidth] as? Double ?? properties?[kCGImagePropertyDPIHeight] as? Double ?? 72
+        return (asset, dpi.isFinite && (1...9600).contains(dpi) ? dpi : 72)
+    }
+
+    private func decode(_ source: CGImageSource, name: String, remainingPixels: Int,
+                        flattenedPhotoshop: Bool = false) throws -> ImportedImage {
         try autoreleasepool {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-                  let identifier = CGImageSourceGetType(source) as String?,
+            guard let identifier = CGImageSourceGetType(source) as String?,
                   let type = UTType(identifier) else { throw ImageImportError.unreadable }
             let photoshop = flattenedPhotoshop ? [UTType.photoshopImage, .photoshopLargeImage] : []
             guard ([UTType.jpeg, .png, .gif, .heic, .heif, .tiff, .webP, .openEXR, .radianceHDR] + photoshop).contains(where: { type.conforms(to: $0) }) else {
@@ -170,7 +189,7 @@ actor ImageImporter {
             if decoded.bitmapInfo.contains(.floatComponents) {
                 guard let pixels = wideContext.createCGImage(oriented, from: oriented.extent, format: .RGBAh,
                                                              colorSpace: DeepLayer.hdrSpace) else { throw ImageImportError.unreadable }
-                return try DeepLayer.wideAsset(pixels, name: url.deletingPathExtension().lastPathComponent)
+                return try DeepLayer.wideAsset(pixels, name: name)
             }
             // More than 8 bits a channel (16-bit PNG and TIFF, 10-bit HEIF): a 16-bit layer, which keeps them
             // (`DeepLayer`), shown and edited through a copy rounded to 8 with a fine noise, so gradients don't step.
@@ -179,7 +198,7 @@ actor ImageImporter {
                 guard let deep = wideContext.createCGImage(oriented, from: oriented.extent, format: .RGBA16, colorSpace: sRGB) else {
                     throw ImageImportError.unreadable
                 }
-                return try DeepLayer.asset(deep, name: url.deletingPathExtension().lastPathComponent)
+                return try DeepLayer.asset(deep, name: name)
             }
             guard let image = context.createCGImage(oriented, from: oriented.extent, format: .RGBA8, colorSpace: sRGB) else {
                 throw ImageImportError.unreadable
@@ -189,7 +208,7 @@ actor ImageImporter {
             guard let thumbnail = context.createCGImage(preview, from: preview.extent.integral, format: .RGBA8, colorSpace: sRGB) else {
                 throw ImageImportError.unreadable
             }
-            return ImportedImage(image: image, thumbnail: thumbnail, name: url.deletingPathExtension().lastPathComponent)
+            return ImportedImage(image: image, thumbnail: thumbnail, name: name)
         }
     }
 

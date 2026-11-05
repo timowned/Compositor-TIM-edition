@@ -80,8 +80,14 @@ final class CompositorApplicationDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
         // Run as the menu opens (no queue), before it's drawn.
-        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { _ in
-            MainActor.assumeIsolated { Self.removeSystemExtras() }
+        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                Self.removeSystemExtras()
+                self?.workspace.refreshClipboardAvailability()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.workspace.refreshClipboardAvailability() }
         }
         // Writing Tools and AutoFill are put back each time the Edit menu opens, so they're taken out again as they're
         // added, before the menu is drawn.

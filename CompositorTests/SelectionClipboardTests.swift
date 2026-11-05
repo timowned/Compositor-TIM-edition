@@ -9,6 +9,44 @@ struct SelectionClipboardTests {
     private let red = PaletteColor(red: 1, green: 0, blue: 0)
     private let blue = PaletteColor(red: 0, green: 0, blue: 1)
 
+    @Test func fileOpenAvailabilityRefreshesAndInvocationRechecksTheDefaultPasteboard() async throws {
+        let board = EditorSession.pasteboard
+        board.clearContents()
+        board.setString("Only text", forType: .string)
+        let workspace = ProjectWorkspace()
+        #expect(!workspace.canOpenFromClipboard)
+        board.clearContents()
+        board.setData(try png(width: 32, height: 20), forType: .png)
+        workspace.refreshClipboardAvailability()
+        #expect(workspace.canOpenFromClipboard)
+        board.clearContents()
+        board.setString("Replaced before clicking", forType: .string)
+        #expect(await !workspace.openFromClipboard())
+        #expect(!workspace.canOpenFromClipboard && workspace.tabs.count == 1)
+        board.clearContents()
+        board.setData(try png(width: 32, height: 20), forType: .png)
+        #expect(await workspace.openFromClipboard())
+        #expect(workspace.tabs.count == 2 && workspace.current.session.document?.width == 32)
+    }
+
+    @Test func fileCopyReplacesLayerClipboardWithFlattenedPixelsForNormalPaste() async throws {
+        let workspace = ProjectWorkspace()
+        let session = workspace.current.session
+        session.createDocument(width: 20, height: 20, emptyLayer: true)
+        session.setPaletteColor(red, background: false)
+        await session.fillSelection(with: .foreground)
+        session.setLayerOpacity(0.5)
+        session.copySelection()
+        #expect(session.copiedLayer != nil)
+        #expect(await session.copyCanvas(.png))
+        #expect(!workspace.pasteCopiedLayer(), "File Copy PNG must not paste the old editable layer")
+        session.paste()
+        #expect(session.document?.layers.count == 2)
+        #expect(session.activeLayer?.opacity == 1)
+        let pasted = try #require(session.activeLayer?.asset?.image)
+        #expect(abs(try pixel(pasted, x: 10, y: 10)[3] - 128) <= 1)
+    }
+
     /// A 100×40 canvas whose layer is red on the left half and blue on the right.
     private func makeSession() async -> EditorSession {
         let session = EditorSession()

@@ -22,6 +22,9 @@ final class ProjectWorkspace {
     private(set) var tabs: [ProjectTab] = []
     private(set) var selectedID: UUID
     var isManaging = false
+    @ObservationIgnored private var clipboardChangeCount: Int?
+    @ObservationIgnored private var clipboardImageData: Data?
+    private var hasClipboardImage = false
     @ObservationIgnored weak var window: NSWindow?
     var current: ProjectTab { tabs.first { $0.id == selectedID } ?? tabs[0] }
     var canSwitch: Bool {
@@ -35,6 +38,7 @@ final class ProjectWorkspace {
         first.session.skipsInitialClipboardCanvasSize = true
         tabs = [first]; selectedID = first.id
         first.controller.workspace = self
+        refreshClipboardAvailability()
     }
     /// A new tab's name: "Untitled" if no tab shows it, otherwise the lowest "Untitled N" free, as Finder and Safari
     /// number them. Counting up for ever, closing the last tab made Untitled 2, then 3, and on.
@@ -96,6 +100,48 @@ final class ProjectWorkspace {
         guard canSwitch else { return }
         current.session.commitTransform()
         _ = addTab(reuseEmpty: false)
+    }
+
+    /// Pasteboard changes aren't observable; menu tracking and app activation refresh their dependency.
+    func refreshClipboardAvailability() {
+        let pasteboard = EditorSession.pasteboard
+        guard clipboardChangeCount != pasteboard.changeCount else { return }
+        clipboardChangeCount = pasteboard.changeCount
+        clipboardImageData = ClipboardImage.data(from: pasteboard)
+        hasClipboardImage = clipboardImageData != nil
+    }
+
+    var canOpenFromClipboard: Bool {
+        canSwitch && hasClipboardImage
+    }
+
+    @discardableResult
+    func openFromClipboard(_ pasteboard: NSPasteboard = EditorSession.pasteboard) async -> Bool {
+        guard canSwitch else { return false }
+        let data: Data?
+        if pasteboard === EditorSession.pasteboard {
+            refreshClipboardAvailability()
+            data = clipboardImageData
+        } else { data = ClipboardImage.data(from: pasteboard) }
+        guard let data else { return false }
+        isManaging = true
+        defer { isManaging = false }
+        do {
+            let imported = try await ImageImporter.shared.decode(data, name: "Pasted Image")
+            // Publish only a successfully decoded tab, even when the existing tab is still empty.
+            let tab = ProjectTab(name: freeUntitledName)
+            tab.session.insert(imported.asset)
+            tab.session.document?.resolution = imported.resolution
+            tab.controller.workspace = self
+            tab.controller.window = window
+            attach(tab)
+            tabs.append(tab)
+            selectedID = tab.id
+            return true
+        } catch {
+            current.session.importError = error.localizedDescription
+            return false
+        }
     }
     @discardableResult
     func open(_ suppliedURL: URL? = nil) async -> Bool {

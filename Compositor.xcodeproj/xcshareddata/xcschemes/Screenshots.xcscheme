@@ -69,6 +69,9 @@
                <Test
                   Identifier = "ToolbarHoverTests">
                </Test>
+               <Test
+                  Identifier = "FileClipboardUITests">
+               </Test>
             </SelectedTests>
          </TestableReference>
       </Testables>
