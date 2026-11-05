@@ -293,6 +293,8 @@ private struct OverflowTabsPill: View {
                 }
             }
         })
+        .toolbarHoverBackground(cornerRadius: 14)
+        .disabled(!workspace.canSwitch)
         .help(label)
         .accessibilityIdentifier("projectTabsOverflow")
     }
@@ -354,7 +356,8 @@ private struct ProjectTabButton: View {
                 .frame(height: 28)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).disabled(!workspace.canSwitch && !active)
+            .buttonStyle(.plain).toolbarHoverBackground(cornerRadius: 14)
+            .disabled(!workspace.canSwitch && !active)
             // A press that moves more than a few points reorders the tab instead of selecting it; either way
             // it selects, same as dragging a tab in Safari or Chrome.
             // Measured in the window, not the tab: the tab moves with the pointer, and measuring from a space that
@@ -369,7 +372,8 @@ private struct ProjectTabButton: View {
                         .frame(width: 16, height: 28)
                         .padding(.trailing, 5)
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).help("Close \(tab.title)").disabled(!workspace.canSwitch)
+                }.buttonStyle(.plain).toolbarHoverBackground(cornerRadius: 5)
+                    .help("Close \(tab.title)").disabled(!workspace.canSwitch)
                     .accessibilityLabel("Close \(tab.title)")
             }
         }

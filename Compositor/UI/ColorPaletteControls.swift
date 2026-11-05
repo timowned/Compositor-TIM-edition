@@ -55,6 +55,7 @@ struct ColorPaletteControls: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .toolbarHoverBackground(cornerRadius: 5)
                 .help("Reset colors to black and white (D)")
                 .accessibilityLabel("Reset colors")
                 Button { session.swapPaletteColors() } label: {
@@ -64,6 +65,7 @@ struct ColorPaletteControls: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .toolbarHoverBackground(cornerRadius: 5)
                 .foregroundStyle(.secondary)
                 .help("Swap foreground and background (X)")
                 .accessibilityLabel("Swap colors")
