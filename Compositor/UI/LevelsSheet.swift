@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LevelsSheet: View {
     @Bindable var session: EditorSession
+    var docked = false
     private var edit: LevelsEdit? { session.levels }
     private var settings: LevelsSettings { edit?.settings ?? LevelsSettings() }
     private var current: LevelRange { settings.current }
@@ -15,7 +16,7 @@ struct LevelsSheet: View {
         })
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: docked ? 12 : 16) {
             // The channel at the histogram's left edge, Reset across from it.
             HStack {
                 Picker("Channel", selection: Binding(get: { settings.channel }, set: { channel in update { $0.channel = channel } })) {
@@ -25,7 +26,7 @@ struct LevelsSheet: View {
                 Button("Reset") { edit?.sampleMode = nil; update { $0 = LevelsSettings() } }
             }
             VStack(spacing: 0) {
-                histogram.frame(height: 150).background(.black.opacity(0.25))
+                histogram.frame(height: docked ? 120 : 150).background(.black.opacity(0.25))
                     .overlay(alignment: .topLeading) {
                         if edit?.histogramReady != true { Text("Loading histogram…").font(.caption).padding(8) }
                     }
@@ -47,15 +48,15 @@ struct LevelsSheet: View {
                 Spacer()
                 field("Output white", value(\.outputWhite), decimals: 0)
             }
-            HStack {
-                Text("Sample").font(.caption).foregroundStyle(.secondary)
-                ForEach(LevelsSample.allCases, id: \.self) { mode in
-                    Button {
-                        edit?.sampleMode = edit?.sampleMode == mode ? nil : mode
-                        session.brushRevision += 1
-                    } label: {
-                        Label(mode.rawValue, systemImage: "eyedropper")
-                    }.tint(edit?.sampleMode == mode ? .accentColor : .secondary)
+            if docked {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Sample").font(.caption).foregroundStyle(.secondary)
+                    samplingButtons
+                }
+            } else {
+                HStack {
+                    Text("Sample").font(.caption).foregroundStyle(.secondary)
+                    samplingButtons
                 }
             }
             if let mode = edit?.sampleMode {
@@ -64,7 +65,8 @@ struct LevelsSheet: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("Auto").font(.caption).foregroundStyle(.secondary)
-                HStack {
+                let layout = docked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())
+                layout {
                     ForEach(LevelsAuto.allCases, id: \.self) { mode in
                         Button(mode.rawValue) { session.autoLevels(mode) }
                     }
@@ -76,8 +78,9 @@ struct LevelsSheet: View {
                     session.updateLevels(settings, preview: $0)
                 })).configuredNativeShortcut("p", modifiers: .option)
             }
-            Text(session.adjustmentOriginal != nil ? "Underlying pixels · alpha-weighted histogram" : session.selection == nil ? "Original pixels · alpha-weighted histogram" : "Original pixels · selection and alpha-weighted histogram")
+            Text(histogramDescription)
                 .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
                 Button("Cancel") { session.cancelLevels() }.configuredNativeShortcut(.escape)
@@ -87,16 +90,40 @@ struct LevelsSheet: View {
                     .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
             }
         }
-        .padding(24).frame(width: 440).fixedSize()
+        .padding(docked ? 12 : 24).frame(width: docked ? nil : 440)
+        .frame(maxWidth: docked ? .infinity : nil, alignment: .leading)
+        .fixedSize(horizontal: !docked, vertical: true)
         .disabled(edit?.committing == true)
+    }
+    private var histogramDescription: String {
+        let source = session.adjustmentOriginal != nil ? "Underlying pixels" : "Original pixels"
+        let histogram = session.adjustmentOriginal == nil && session.selection != nil
+            ? "Selection and alpha-weighted histogram" : "Alpha-weighted histogram"
+        return docked ? source + "\n" + histogram : source + " · " + histogram.lowercased()
+    }
+    private var samplingButtons: some View {
+        HStack(spacing: 6) {
+            ForEach(LevelsSample.allCases, id: \.self) { mode in
+                Button {
+                    edit?.sampleMode = edit?.sampleMode == mode ? nil : mode
+                    session.brushRevision += 1
+                } label: {
+                    if docked { Text(mode.rawValue) }
+                    else { Label(mode.rawValue, systemImage: "eyedropper") }
+                }
+                .tint(edit?.sampleMode == mode ? .accentColor : .secondary)
+                .help("Sample a \(mode.rawValue.lowercased()) point from the canvas")
+                .accessibilityLabel("Sample \(mode.rawValue.lowercased()) point")
+            }
+        }
     }
     private func field(_ name: String, _ binding: Binding<Double>, decimals: Int) -> some View {
         let range: ClosedRange<Double> = name == "Gamma" ? 0.1...9.99 : 0...255
         return VStack(alignment: .leading, spacing: 5) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
+            Text(name).font(.caption).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                 .scrubbable(sensitivity: decimals == 0 ? 1 : 0.01, value: binding, range: range)
             TextField(name, value: binding, format: .number.precision(.fractionLength(decimals)))
-                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 80)
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: docked ? 58 : 80)
                 .accessibilityIdentifier("levels\(name.replacingOccurrences(of: " ", with: ""))")
         }
     }

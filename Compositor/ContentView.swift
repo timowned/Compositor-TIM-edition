@@ -5,12 +5,12 @@ struct ContentView: View {
     /// The Layers panel's width, remembered across launches.
     @AppStorage("layersPanelWidth") private var layersPanelWidth = 261.0
     @AppStorage("navigator.visible") private var showsNavigator = false
+    @AppStorage("adjustments.visible") private var showsAdjustments = true
+    @AppStorage("adjustments.collapsed") private var adjustmentsCollapsed = false
     @Bindable var session: EditorSession
     var applicationDelegate: CompositorApplicationDelegate? = nil
     @Environment(\.openWindow) private var openWindow
     @State private var canvasFrame: CGRect = .zero
-    @State private var levelsPanel = FloatingPanelController(name: "levelsPanel", sharing: "editPanel")
-    @State private var adjustmentPanel = FloatingPanelController(name: "adjustmentPanel", sharing: "editPanel")
     @State private var selectionAmountPanel = FloatingPanelController(name: "selectionAmountPanel", sharing: "editPanel")
     @State private var colorRangePanel = FloatingPanelController(name: "colorRangePanel", sharing: "editPanel")
     @State private var filterPanel = FloatingPanelController(name: "filterPanel", sharing: "editPanel")
@@ -149,7 +149,7 @@ struct ContentView: View {
                 if !session.canvasOnly {
                     PanelResizeEdge(width: $layersPanelWidth, range: LayersPanel.widths)
                     // Clamped: a width saved when the panel could go narrower is brought into range.
-                    LayersPanel(session: session, width: min(LayersPanel.widths.upperBound, max(LayersPanel.widths.lowerBound, layersPanelWidth)))
+                    AdjustmentsSidebar(session: session, width: min(LayersPanel.widths.upperBound, max(LayersPanel.widths.lowerBound, layersPanelWidth)))
                 }
             }
             if !session.canvasOnly {
@@ -252,27 +252,26 @@ struct ContentView: View {
         }
     }
 
+    private var floatingFilterKind: FilterKind? {
+        guard let edit = session.filterEdit, !edit.repeating, !edit.kind.isStandardAdjustment else { return nil }
+        return edit.kind
+    }
+
     var body: some View {
         editorChrome
-        .onChange(of: session.levels == nil) { _, closed in
-            if closed { levelsPanel.close() }
-            else {
-                levelsPanel.onClose = { session.cancelLevels() }
-                levelsPanel.show(title: "Levels", content: LevelsSheet(session: session))
+        .onChange(of: session.dockedAdjustmentRevision) { _, _ in
+            if session.dockedAdjustmentTitle != nil {
+                showsAdjustments = true
+                adjustmentsCollapsed = false
             }
         }
+        // The picker can stay open when Adjustments is hidden or collapsed.
+        .onChange(of: session.colorPicker?.color) { _, _ in session.previewGradientMapColor() }
         .onChange(of: session.colorRange == nil) { _, closed in
             if closed { colorRangePanel.close() }
             else {
                 colorRangePanel.onClose = { session.cancelColorRange() }
                 colorRangePanel.show(title: "Color Range", content: ColorRangeSheet(session: session))
-            }
-        }
-        .onChange(of: session.hueSaturation == nil) { _, closed in
-            if closed { adjustmentPanel.close() }
-            else {
-                adjustmentPanel.onClose = { session.cancelHueSaturation() }
-                adjustmentPanel.show(title: "Hue/Saturation", content: HueSaturationSheet(session: session))
             }
         }
         .onChange(of: session.effectsEditing) { _, selection in
@@ -297,8 +296,8 @@ struct ContentView: View {
             } else { selectionAmountPanel.close() }
         }
         // Last Filter applies without the panel.
-        .onChange(of: session.filterEdit == nil || session.filterEdit?.repeating == true) { _, closed in
-            if closed { filterPanel.close() }
+        .onChange(of: floatingFilterKind) { _, kind in
+            if kind == nil { filterPanel.close() }
             else {
                 filterPanel.onClose = { session.cancelFilter() }
                 let placement: FloatingPanelPlacement = session.filterEdit?.kind == .cameraRaw ? .dockedToMainWindowRight : .automatic

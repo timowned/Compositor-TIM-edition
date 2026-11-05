@@ -393,7 +393,10 @@ struct NativeLayerList: NSViewRepresentable {
             let selected = table.selectedRowIndexes.filter { rows.indices.contains($0) }
             let ids = Set(selected.map { rows[$0].id })
             let primary = selected.contains(table.clickedRow) ? rows[table.clickedRow].id : selected.first.map { rows[$0].id }
-            session.selectLayers(ids, primary: primary)
+            if session.dockedAdjustmentTitle != nil, ids.count == 1, let primary,
+               session.document?.layers.first(where: { $0.id == primary })?.adjustment?.kind.isEditable == true {
+                session.requestAdjustmentEditing(primary)
+            } else { session.selectLayers(ids, primary: primary) }
         }
         /// A click on a row's name (its thumbnails are buttons of their own) targets the layer itself, even when its
         /// mask was selected — so transforming then moves layer and mask together.
@@ -408,8 +411,13 @@ struct NativeLayerList: NSViewRepresentable {
             session.selectLayerTarget(rows[table.clickedRow].id, mask: false)
         }
         @objc func renameClickedLayer(_ table: NSTableView) {
-            guard session.canEditLayers, rows.indices.contains(table.clickedRow) else { return }
+            guard session.canNavigateLayers, rows.indices.contains(table.clickedRow) else { return }
             let id = rows[table.clickedRow].id
+            if rows[table.clickedRow].adjustment?.kind.isEditable == true {
+                session.requestAdjustmentEditing(id)
+                return
+            }
+            guard session.canEditLayers else { return }
             session.activeLayerID = id
             // On the thumbnail (or another of the row's controls) a double-click opens what the layer holds: its
             // text, or an adjustment's settings. On the name it renames the layer, as it does for every other layer.
@@ -417,7 +425,6 @@ struct NativeLayerList: NSViewRepresentable {
             let cell = table.view(atColumn: 0, row: table.clickedRow, makeIfNecessary: false) as? LayerCell
             if cell?.isOnControl(point) == true {
                 if rows[table.clickedRow].liveText != nil { session.editActiveText(); return }
-                if rows[table.clickedRow].adjustment?.kind.isEditable == true { session.adjustmentEditingID = id; return }
             }
             session.renamingLayerID = id
         }
@@ -1094,7 +1101,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         eye.image = NSImage(systemSymbolName: layer.isVisible ? "eye" : "eye.slash", accessibilityDescription: nil)
         eye.setAccessibilityLabel("\(layer.isVisible ? "Hide" : "Show") \(layer.name)")
         eye.toolTip = "Show or hide layer; Option-click to isolate or restore visibility"
-        eye.isEnabled = enabled
+        eye.isEnabled = enabled && session.canEditLayers
         eye.layerID = layer.id
         eye.session = session
         alphaValue = visible ? 1 : 0.35

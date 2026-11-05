@@ -4,6 +4,7 @@ import SwiftUI
 /// The open filter's panel: its settings, Preview, and Cancel / OK.
 struct FilterSheet: View {
     @Bindable var session: EditorSession
+    var docked = false
     private var edit: FilterEdit? { session.filterEdit }
     private var settings: FilterSettings { edit?.settings ?? FilterSettings() }
     private func update(_ change: (inout FilterSettings) -> Void) {
@@ -17,17 +18,17 @@ struct FilterSheet: View {
     @State private var labelWidth: CGFloat = 60
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: docked ? 12 : 16) {
             switch edit?.kind ?? .gaussianBlur {
             case .curves:
-                CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }))
+                CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }), docked: docked)
             case .exposure:
                 control("Exposure", \.exposure.exposure, range: ExposureSettings.exposureRange, unit: "", decimals: 2, logarithmic: false)
                 control("Offset", \.exposure.offset, range: ExposureSettings.offsetRange, unit: "", decimals: 4, logarithmic: false)
                 control("Gamma", \.exposure.gamma, range: ExposureSettings.gammaRange, unit: "", decimals: 2, logarithmic: true)
             case .gradientMap:
                 GradientMapControls(settings: Binding(get: { settings.gradientMap }, set: { new in update { $0.gradientMap = new } }),
-                                    pick: { session.openGradientMapColorPicker(highlights: $0) })
+                                    pick: { session.openGradientMapColorPicker(highlights: $0) }, docked: docked)
             case .blackWhite:
                 // Each slider says how bright that family of colors becomes, as Photoshop's do.
                 control("Reds", \.blackWhite.reds, range: BlackWhiteSettings.range, unit: "%", decimals: 0, logarithmic: false, track: .luminance(0))
@@ -197,6 +198,9 @@ struct FilterSheet: View {
                 Text("Positive straightens lines that bow outward (barrel); negative, lines that bow inward (pincushion).")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if docked {
+                Button("Reset") { update { $0 = FilterSettings() } }
+            }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
             if session.adjustmentOriginal == nil {
                 Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true },
@@ -250,16 +254,16 @@ struct FilterSheet: View {
             }
         }
         .onPreferenceChange(LabelWidthKey.self) { labelWidth = max(60, $0) }
-        .padding(24)
+        .padding(docked ? 12 : 24)
         // Volumetric Light's a little wider: Extract Depth shares the row with Cancel and OK.
-        .frame(width: isCameraRaw ? FloatingPanelController.dockedWidth : edit?.kind == .volumetricLight ? 440 : 380)
+        .frame(width: docked ? nil : isCameraRaw ? FloatingPanelController.dockedWidth : edit?.kind == .volumetricLight ? 440 : 380)
+        .frame(maxWidth: docked ? .infinity : nil, alignment: .leading)
         .frame(maxHeight: isCameraRaw ? .infinity : nil, alignment: .top)
         .fixedSize(horizontal: false, vertical: !isCameraRaw)
 
         .disabled(edit?.committing == true)
         // Filter colors preview live while the app's color picker is open.
         .onChange(of: session.colorPicker?.color) { _, _ in
-            session.previewGradientMapColor()
             session.previewVignetteColor()
             session.previewRimLightColor()
             session.previewVolumetricLightColor()
@@ -565,14 +569,13 @@ struct FilterSheet: View {
                          unit: String, decimals: Int, logarithmic: Bool, track: CameraRawSliderTrack? = nil) -> some View {
         let step = pow(10, Double(decimals))
         let reset = { update { $0 = Self.resetting(key, in: $0) } }
-        return HStack(spacing: 10) {
-            Text(title).fixedSize()
-                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
-                .frame(width: labelWidth, alignment: .leading)
-                .onTapGesture(count: 2) { if track != nil { reset() } }
-                .scrubbable(sensitivity: 1 / step,
-                            value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
-                            range: range)
+        let label = Text(title).fixedSize()
+            .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
+            .onTapGesture(count: 2) { if track != nil { reset() } }
+            .scrubbable(sensitivity: 1 / step,
+                        value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
+                        range: range)
+        let slider = Group {
             if let track {
                 CameraRawSlider(value: settings[keyPath: key], range: range, track: track,
                                 help: "\(title). Double-click to reset.",
@@ -583,10 +586,24 @@ struct FilterSheet: View {
                                       set: { value in update { $0[keyPath: key] = ((logarithmic ? exp(value) : value) * step).rounded() / step } }),
                        in: logarithmic ? log(range.lowerBound)...log(range.upperBound) : range)
             }
-            TextField(title, value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
-                      format: .number.precision(.fractionLength(0...decimals)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                .unitSuffix(unit)
+        }
+        let field = TextField(title, value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
+                              format: .number.precision(.fractionLength(0...decimals)))
+            .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+            .unitSuffix(unit)
+        return Group {
+            if docked {
+                VStack(spacing: 6) {
+                    HStack { label; Spacer(); field }
+                    slider
+                }
+            } else {
+                HStack(spacing: 10) {
+                    label.frame(width: labelWidth, alignment: .leading)
+                    slider
+                    field
+                }
+            }
         }
     }
 }
@@ -597,6 +614,7 @@ struct GradientMapControls: View {
     @Binding var settings: GradientMapSettings
     /// Opens the color picker on an end: false for Shadows, true for Highlights.
     let pick: (Bool) -> Void
+    var docked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -606,10 +624,11 @@ struct GradientMapControls: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.black.opacity(0.35)) }
                 .accessibilityHidden(true)
-            HStack(spacing: 20) {
+            let swatchLayout = docked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 20))
+            swatchLayout {
                 swatch("Shadows", settings.shadows) { pick(false) }
                 swatch("Highlights", settings.highlights) { pick(true) }
-                Spacer()
+                if !docked { Spacer() }
             }
             Toggle("Reverse", isOn: $settings.reversed)
         }

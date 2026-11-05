@@ -462,6 +462,15 @@ extension EditorSession {
     }
 
     func beginHueSaturation() {
+        if activeLayer?.adjustment?.kind == .hsv, let id = activeLayerID {
+            requestAdjustmentEditing(id)
+            return
+        }
+        if hueSaturation != nil, dockedAdjustmentTitle != nil { dockedAdjustmentRevision += 1; return }
+        if dockedAdjustmentTitle != nil {
+            requestAdjustmentNavigation { [weak self] in self?.beginHueSaturation() }
+            return
+        }
         guard hueSaturation == nil, canAdjustColors else { NSSound.beep(); return }
         commitTransform()
         if gradientEdit != nil { resolveGradient() }
@@ -484,6 +493,7 @@ extension EditorSession {
         if previewAdjustmentEditing(preview: preview) { return }
         guard preview, !settings.isIdentity else {
             hueSaturationTask?.cancel()
+            hueSaturationTask = nil
             hueSaturationPending = nil
             edit.setPreview(nil)
             brushRevision += 1
@@ -500,9 +510,8 @@ extension EditorSession {
         hueSaturationPending = nil
         hueSaturationTask = Task { @MainActor [weak self] in
             let adjusted = await self?.adjustedPixels(job)
-            guard let self else { return }
+            guard let self, self.hueSaturation === edit, !Task.isCancelled else { return }
             self.hueSaturationTask = nil
-            guard self.hueSaturation === edit else { return }
             if let adjusted {
                 edit.setPreview(adjusted.image)
                 self.brushRevision += 1
@@ -516,16 +525,18 @@ extension EditorSession {
     func commitHueSaturation() async {
         if finishAdjustmentEditing(commit: true) { return }
         guard let edit = hueSaturation else { return }
+        let documentID = document?.id
         hueSampleMode = nil
         hueTargeting = false
         hueTargetDrag = nil
         hueSaturationPending = nil
         hueSaturationTask?.cancel()
+        hueSaturationTask = nil
         let settings = edit.settings
         // The preview stays on screen until the committed pixels are in the document:
         // clearing it first leaves the canvas showing the original for a frame.
         defer {
-            hueSaturation = nil
+            if hueSaturation === edit { hueSaturation = nil }
             brushRevision += 1
         }
         guard !settings.isIdentity else { return }
@@ -554,7 +565,8 @@ extension EditorSession {
             guard let adjusted = await adjustedPixels(job) else { return }
             asset = ImportedImage(image: adjusted.image, thumbnail: adjusted.thumbnail ?? adjusted.image, name: edit.original.name)
         }
-        guard let index = document?.layers.firstIndex(where: { $0.id == edit.layerID }),
+        guard document?.id == documentID, hueSaturation === edit, !Task.isCancelled,
+              let index = document?.layers.firstIndex(where: { $0.id == edit.layerID }),
               let current = document?.layers[index], displayedAsset(for: current)?.image === edit.original.image else { return }
         do {
             let edited = try layerByEditingPixels(current, asset: asset, transform: current.transform, mask: current.mask)
@@ -625,6 +637,7 @@ extension EditorSession {
         guard hueSaturation != nil else { return }
         hueSaturationPending = nil
         hueSaturationTask?.cancel()
+        hueSaturationTask = nil
         hueSaturation = nil
         brushRevision += 1
     }

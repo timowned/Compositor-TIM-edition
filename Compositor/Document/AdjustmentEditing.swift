@@ -1,6 +1,133 @@
 import AppKit
 
+/// How to finish the current adjustment before navigating to another target.
+enum PendingAdjustmentResolution: CaseIterable {
+    case apply, discard, cancel
+}
+
 extension EditorSession {
+    var dockedAdjustmentTitle: String? {
+        if let id = adjustmentEditingID,
+           let kind = document?.layers.first(where: { $0.id == id })?.adjustment?.kind {
+            if kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true { return kind.rawValue }
+            return nil
+        }
+        if levels != nil { return "Levels" }
+        if hueSaturation != nil { return "Hue/Saturation" }
+        if let edit = filterEdit, edit.kind.isStandardAdjustment, !edit.repeating { return edit.kind.rawValue }
+        return nil
+    }
+
+    /// Navigation alone may resolve a docked edit. Painting, layer mutations and floating editors remain blocked.
+    var canNavigateLayers: Bool {
+        if dockedAdjustmentTitle == nil { return canEditLayers }
+        return document != nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil
+            && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && colorPicker == nil
+            && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil
+            && gradientEdit == nil && pixelMove == nil && transformEdit == nil && importError == nil
+            && !showsConversionSheet && !adjustmentNavigationPending && !adjustmentResolutionPresented
+    }
+
+    /// The Image menu can change adjustment kind while an image's docked preview is pending.
+    var canBeginDockedAdjustment: Bool {
+        canAdjustColors || (dockedAdjustmentTitle != nil && canNavigateLayers && selectedLayerIDs.count == 1
+            && activeLayer?.asset != nil && !isMaskSelected && activeLayer?.isGroup == false)
+    }
+
+    func canBeginDockedAdjustment(_ kind: FilterKind) -> Bool {
+        canBeginDockedAdjustment || (activeLayer?.adjustment?.kind.filterKind == kind && canNavigateLayers)
+    }
+    var canBeginLevels: Bool { canBeginDockedAdjustment || (activeLayer?.adjustment?.kind == .levels && canNavigateLayers) }
+    var canBeginHueSaturation: Bool { canBeginDockedAdjustment || (activeLayer?.adjustment?.kind == .hsv && canNavigateLayers) }
+
+    @discardableResult
+    func resolveDockedAdjustment(_ resolution: PendingAdjustmentResolution) async -> Bool {
+        guard dockedAdjustmentTitle != nil else { return true }
+        guard resolution != .cancel, !isProjectBusy else { return false }
+        let documentID = document?.id
+        let previousError = brushError
+        if resolution == .discard {
+            if !finishAdjustmentEditing(commit: false) {
+                if levels != nil { cancelLevels() }
+                else if hueSaturation != nil { cancelHueSaturation() }
+                else { cancelFilter() }
+            }
+        } else {
+            if adjustmentEditingID != nil, adjustmentOriginal == nil {
+                // Sampling has not produced any settings to apply yet.
+                _ = finishAdjustmentEditing(commit: true)
+            } else if levels != nil { await commitLevels() }
+            else if hueSaturation != nil { await commitHueSaturation() }
+            else { await commitFilter() }
+        }
+        return document?.id == documentID && dockedAdjustmentTitle == nil && brushError == previousError
+    }
+
+    func prepareForAdjustmentNavigation() async -> Bool {
+        guard let title = dockedAdjustmentTitle else { return true }
+        guard !adjustmentResolutionPresented else { return false }
+        adjustmentResolutionPresented = true
+        defer { adjustmentResolutionPresented = false }
+        let documentID = document?.id
+        let generation = adjustmentEditGeneration
+        let revision = dockedAdjustmentRevision
+        let alert = NSAlert()
+        alert.messageText = "Apply changes to \(title)?"
+        alert.informativeText = "Apply the current adjustment, discard its changes, or cancel to keep editing."
+        alert.addButton(withTitle: "Apply")
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Cancel")
+        let response = if let window = NSApp.keyWindow { await alert.beginSheetModal(for: window) } else { alert.runModal() }
+        guard document?.id == documentID, adjustmentEditGeneration == generation, dockedAdjustmentRevision == revision else { return false }
+        let resolution: PendingAdjustmentResolution = response == .alertFirstButtonReturn ? .apply
+            : response == .alertSecondButtonReturn ? .discard : .cancel
+        return await resolveDockedAdjustment(resolution)
+    }
+
+    /// Capture the document before any modal or render can suspend this request.
+    func requestAdjustmentNavigation(_ action: @escaping @MainActor () -> Void) {
+        guard !adjustmentNavigationPending, canNavigateLayers else { return }
+        let documentID = document?.id
+        adjustmentNavigationPending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.adjustmentNavigationPending = false }
+            guard await self.prepareForAdjustmentNavigation(), self.document?.id == documentID else { return }
+            self.adjustmentNavigationPending = false
+            action()
+        }
+    }
+
+    func requestAdjustmentEditing(_ id: UUID) {
+        guard document?.layers.first(where: { $0.id == id })?.adjustment?.kind.isEditable == true else { return }
+        if adjustmentEditingID == id { dockedAdjustmentRevision += 1; return }
+        if dockedAdjustmentTitle != nil {
+            requestAdjustmentNavigation { [weak self] in self?.requestAdjustmentEditing(id) }
+            return
+        }
+        guard canEditLayers else { return }
+        selectLayerTarget(id, mask: false)
+        adjustmentEditingID = id
+    }
+
+    /// A replacement project must never inherit a preview or a still-running sampler from its predecessor.
+    func invalidateAdjustmentEditors() {
+        adjustmentEditGeneration += 1
+        _ = finishAdjustmentEditing(commit: false)
+        levels?.previewTask?.cancel()
+        levels?.histogramTask?.cancel()
+        filterEdit?.previewTask?.cancel()
+        hueSaturationTask?.cancel()
+        hueSaturationTask = nil
+        hueSaturationPending = nil
+        levels = nil
+        hueSaturation = nil
+        filterEdit = nil
+        hueSampleMode = nil
+        hueTargeting = false
+        hueTargetDrag = nil
+    }
+
     /// Uses the ordinary color editors, but sends their changes to layer metadata.
     /// The source is only for the histogram and sampling; it never replaces layer pixels.
     func beginAdjustmentEditing(_ id: UUID) async {
@@ -9,6 +136,8 @@ extension EditorSession {
               let snapshot = projectSnapshot(),
               let index = snapshot.manifest.layers.firstIndex(where: { $0.id == id }),
               let original = snapshot.manifest.layers[index].adjustment else { return }
+        let documentID = document?.id
+        let generation = adjustmentEditGeneration
         var manifest = snapshot.manifest
         // Keep records for live-mask references and group ancestry, but exclude the
         // adjustment itself and everything above it from the sampling image.
@@ -20,7 +149,8 @@ extension EditorSession {
                                      animations: snapshot.animations)
         do {
             let raster = try await ImageExporter.shared.render(source)
-            guard !Task.isCancelled, adjustmentEditingID == id, adjustmentOriginal == nil else { return }
+            guard !Task.isCancelled, document?.id == documentID, adjustmentEditGeneration == generation,
+                  adjustmentEditingID == id, adjustmentOriginal == nil else { return }
             let asset = ImportedImage(image: raster.image, thumbnail: try PixelAdjust.thumbnail(of: raster.image), name: "Adjustment input")
             let layer = ImageLayer(asset: asset, origin: .zero)
             switch original.kind {
@@ -60,7 +190,7 @@ extension EditorSession {
             adjustmentOriginal = original
             beginEdit("Edit \(original.kind.rawValue) Adjustment")
         } catch {
-            guard adjustmentEditingID == id else { return }
+            guard document?.id == documentID, adjustmentEditGeneration == generation, adjustmentEditingID == id else { return }
             adjustmentEditingID = nil
             brushError = error.localizedDescription
         }
@@ -117,12 +247,17 @@ extension EditorSession {
     /// OK keeps editable settings; Cancel (including the window close button) restores them.
     @discardableResult
     func finishAdjustmentEditing(commit: Bool) -> Bool {
-        guard let id = adjustmentEditingID, let original = adjustmentOriginal else { return false }
+        guard let id = adjustmentEditingID else { return false }
+        guard let original = adjustmentOriginal else {
+            adjustmentEditingID = nil
+            return true
+        }
         updateAdjustment(id, value: commit ? (editedAdjustment ?? original) : original)
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
         hueSaturationTask?.cancel()
+        hueSaturationTask = nil
         hueSaturationPending = nil
         hueSampleMode = nil
         hueTargeting = false

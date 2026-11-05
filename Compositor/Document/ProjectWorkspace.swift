@@ -29,6 +29,7 @@ final class ProjectWorkspace {
     var current: ProjectTab { tabs.first { $0.id == selectedID } ?? tabs[0] }
     var canSwitch: Bool {
         let s = current.session
+        if s.dockedAdjustmentTitle != nil { return !isManaging && s.canNavigateLayers }
         return !isManaging && s.canStartProjectOperation && s.hueSaturation == nil && s.filterEdit == nil
             && s.gradientEdit == nil && s.pixelMove == nil && s.colorPicker == nil
     }
@@ -91,6 +92,10 @@ final class ProjectWorkspace {
     }
     func select(_ id: UUID) {
         guard id != selectedID, canSwitch, tabs.contains(where: { $0.id == id }) else { return }
+        if current.session.dockedAdjustmentTitle != nil {
+            current.session.requestAdjustmentNavigation { [weak self] in self?.select(id) }
+            return
+        }
         current.session.commitTransform()
         selectedID = id
         current.controller.window = window
@@ -98,6 +103,10 @@ final class ProjectWorkspace {
     }
     func newCanvas() {
         guard canSwitch else { return }
+        if current.session.dockedAdjustmentTitle != nil {
+            current.session.requestAdjustmentNavigation { [weak self] in self?.newCanvas() }
+            return
+        }
         current.session.commitTransform()
         _ = addTab(reuseEmpty: false)
     }
@@ -118,14 +127,16 @@ final class ProjectWorkspace {
     @discardableResult
     func openFromClipboard(_ pasteboard: NSPasteboard = EditorSession.pasteboard) async -> Bool {
         guard canSwitch else { return false }
+        let source = current
+        isManaging = true
+        defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return false }
         let data: Data?
         if pasteboard === EditorSession.pasteboard {
             refreshClipboardAvailability()
             data = clipboardImageData
         } else { data = ClipboardImage.data(from: pasteboard) }
         guard let data else { return false }
-        isManaging = true
-        defer { isManaging = false }
         do {
             let imported = try await ImageImporter.shared.decode(data, name: "Pasted Image")
             // Publish only a successfully decoded tab, even when the existing tab is still empty.
@@ -146,8 +157,10 @@ final class ProjectWorkspace {
     @discardableResult
     func open(_ suppliedURL: URL? = nil) async -> Bool {
         guard canSwitch else { return false }
+        let source = current
         isManaging = true
         defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return false }
         var urls = suppliedURL.map { [$0] } ?? []
         if urls.isEmpty {
             let panel = NSOpenPanel()
@@ -177,14 +190,17 @@ final class ProjectWorkspace {
     }
     func close(_ id: UUID) async {
         guard canSwitch, let tab = tabs.first(where: { $0.id == id }), canClose(tab) else { return }
+        let source = current
         isManaging = true
         defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return }
         tab.controller.window = window
         guard await tab.controller.confirmQuit() else { return }
         removeTab(id)
     }
     func removeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs[index].session.invalidateAdjustmentEditors()
         tabs.remove(at: index)
         if tabs.isEmpty { _ = addTab(reuseEmpty: false) }
         else if selectedID == id { selectedID = tabs[min(index, tabs.count-1)].id }
@@ -215,7 +231,7 @@ final class ProjectWorkspace {
         if session.colorPicker != nil { session.closeColorPicker(commit: false) }
     }
     func confirmQuit() async -> Bool {
-        guard !isManaging, finishTextEditing() else { return false }
+        guard !isManaging, finishTextEditing(), await current.session.prepareForAdjustmentNavigation() else { return false }
         await settlePendingEdits()
         guard canSwitch else { NSSound.beep(); return false }
         isManaging = true; defer { isManaging = false }
@@ -240,7 +256,9 @@ final class ProjectWorkspace {
             if Task.isCancelled { return }
             try? await Task.sleep(for: .milliseconds(30))
         }
+        let source = current
         isManaging = true; defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return }
         for url in urls {
             if url.pathExtension.lowercased() == "comp" { _ = await loadProject(url); continue }
             let tab: ProjectTab

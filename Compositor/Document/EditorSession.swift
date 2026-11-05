@@ -119,6 +119,7 @@ final class EditorSession {
     var document: CanvasDocument? {
         willSet {
             if document?.id != newValue?.id {
+                invalidateAdjustmentEditors()
                 finishOpacityEdit()
                 visibilityIsolation = nil
             }
@@ -206,7 +207,17 @@ final class EditorSession {
     var canvasFocusRequest = 0
     var showsSampleRing = true
     var adjustmentOriginal: LayerAdjustment?
-    var adjustmentEditingID: UUID? { didSet { resumeFileRequests() } }
+    var adjustmentEditingID: UUID? {
+        didSet {
+            adjustmentEditGeneration += 1
+            if adjustmentEditingID != nil { dockedAdjustmentRevision += 1 }
+            resumeFileRequests()
+        }
+    }
+    var dockedAdjustmentRevision = 0
+    @ObservationIgnored var adjustmentEditGeneration = 0
+    var adjustmentNavigationPending = false
+    var adjustmentResolutionPresented = false
     /// The layer whose effects panel is open.
     var effectsEditing: LayerEffectSelection?
     var effectsEditingOriginal: LayerEffects?
@@ -255,7 +266,7 @@ final class EditorSession {
     private var fileRequestWaiters: [CheckedContinuation<Void, Never>] = []
     var canStartProjectOperation: Bool {
         _ = showsBusy // Re-evaluate in the UI when a long operation starts or ends.
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && adjustmentEditingID == nil && !showsConversionSheet
+        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && adjustmentEditingID == nil && !showsConversionSheet && dockedAdjustmentTitle == nil
     }
     func waitForFileRequest() async {
         while !canStartProjectOperation {
@@ -369,10 +380,27 @@ final class EditorSession {
     var pixelMove: PixelMove?
     @ObservationIgnored var pixelClipboard: PixelClipboard?
     @ObservationIgnored var copiedLayer: CopiedLayer?
-    var levels: LevelsEdit? { didSet { resumeFileRequests() } }
-    var hueSaturation: HueSaturationEdit?
+    var levels: LevelsEdit? {
+        didSet {
+            if levels != nil, levels !== oldValue { dockedAdjustmentRevision += 1 }
+            resumeFileRequests()
+        }
+    }
+    var hueSaturation: HueSaturationEdit? {
+        didSet {
+            if hueSaturation != nil, hueSaturation !== oldValue { dockedAdjustmentRevision += 1 }
+            resumeFileRequests()
+        }
+    }
     /// The open filter (Filter menu), and the settings the next one starts from.
-    var filterEdit: FilterEdit?
+    var filterEdit: FilterEdit? {
+        didSet {
+            if let filterEdit, filterEdit !== oldValue, filterEdit.kind.isStandardAdjustment, !filterEdit.repeating {
+                dockedAdjustmentRevision += 1
+            }
+            resumeFileRequests()
+        }
+    }
     var filterSettings = FilterSettings()
     /// What Filter › Last Filter runs again.
     var lastFilter: FilterKind?
@@ -517,6 +545,10 @@ final class EditorSession {
         return LayerTransform(origin: CGPoint(x: minX, y: minY), size: CGSize(width: max(1, maxX - minX), height: max(1, maxY - minY)))
     }
     func selectLayer(_ id: UUID?) {
+        if dockedAdjustmentTitle != nil, id != activeLayerID {
+            requestAdjustmentNavigation { [weak self] in self?.selectLayer(id) }
+            return
+        }
         effectSelection = nil
         if id != activeLayerID, !finishText() { return }
         guard brushStroke == nil, warpStroke == nil, levels == nil else { return }
@@ -844,9 +876,10 @@ final class EditorSession {
     /// layer changes through all of them; the panel's actions check it themselves.
     var layersLookEditable: Bool {
         selectionAmountOperation == nil && colorRange == nil && textDraft == nil && document != nil && !showsBusy
+            && !adjustmentNavigationPending && !adjustmentResolutionPresented
             && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil
             && transformEdit?.persistent != true && cropRect == nil && gradientEdit == nil
-            && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
+            && (dockedAdjustmentTitle != nil || (hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil))
     }
     var canEditLayers: Bool { transformEdit == nil && canEditLayersOnceTransformCommitted }
     /// As `canEditLayers`, but for a command that commits a pending transform first, so a move in progress doesn't

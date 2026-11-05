@@ -30,6 +30,7 @@ nonisolated enum FilterKind: String, CaseIterable, Sendable {
     case grain = "Grain"
     case blackWhite = "Black & White"
     case colorBalance = "Color Balance"
+    var isStandardAdjustment: Bool { isImageAdjustment }
     var isAutomatic: Bool { self == .contentAwareFill || self == .removeBackground }
     /// The Filter menu's own filters, which Last Filter can run again; not Content-Aware Fill or the Image menu's.
     var repeatsAsLastFilter: Bool { self != .contentAwareFill && !isImageAdjustment }
@@ -809,6 +810,17 @@ extension EditorSession {
     }
     /// `repeating` is Last Filter: the settings go on as they are, without a preview or the panel.
     func beginFilter(_ kind: FilterKind, repeating: Bool = false) {
+        if !repeating, kind.isStandardAdjustment, activeLayer?.adjustment?.kind.filterKind == kind, let id = activeLayerID {
+            requestAdjustmentEditing(id)
+            return
+        }
+        if !repeating, kind.isStandardAdjustment {
+            if filterEdit?.kind == kind, dockedAdjustmentTitle != nil { dockedAdjustmentRevision += 1; return }
+            if dockedAdjustmentTitle != nil {
+                requestAdjustmentNavigation { [weak self] in self?.beginFilter(kind) }
+                return
+            }
+        }
         if kind == .contentAwareFill && !canContentAwareFill { return }
         guard filterEdit == nil, hueSaturation == nil, kind == .vignette ? canVignette : canAdjustColors else { NSSound.beep(); return }
         if gradientEdit != nil {
@@ -1068,6 +1080,7 @@ extension EditorSession {
             || (edit.kind == .exposure && edit.settings.exposure == ExposureSettings())
             || (edit.kind == .grain && edit.settings.grain.amount == 0)
             || (edit.kind == .cameraRaw && rendered.cameraRaw.isIdentity) { cancelFilter(); return }
+        let documentID = document?.id
         edit.committing = true
         edit.previewTask?.cancel()
         if edit.kind != .cameraRaw { filterSettings = edit.settings }
@@ -1075,7 +1088,7 @@ extension EditorSession {
         isProjectBusy = true
         // The preview stays up until the result is on the layer, so the canvas never flashes the original.
         defer {
-            filterEdit = nil; isProjectBusy = false; brushRevision += 1
+            if filterEdit === edit { filterEdit = nil }; isProjectBusy = false; brushRevision += 1
             if edit.kind == .cameraRaw, edit.previewJob.cameraRawUsesGPU {
                 Task.detached(priority: .utility) { MetalCameraRawLookup.shared?.discardBuffers() }
             }
@@ -1158,7 +1171,8 @@ extension EditorSession {
                 return (ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: job.kind.rawValue), placed)
             }.value
             let asset = made.asset
-            guard let index = document?.layers.firstIndex(where: { $0.id == edit.layerID }),
+            guard document?.id == documentID, filterEdit === edit, !Task.isCancelled,
+                  let index = document?.layers.firstIndex(where: { $0.id == edit.layerID }),
                   let current = document?.layers[index],
                   displayedAsset(for: current)?.image === edit.original.image || (edit.startedEmpty && current.asset == nil),
                   pixelEditTransformMatches(current, transform: edit.transform) else { return }

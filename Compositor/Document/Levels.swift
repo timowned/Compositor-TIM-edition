@@ -147,6 +147,15 @@ final class LevelsEdit {
 
 extension EditorSession {
     func beginLevels() {
+        if activeLayer?.adjustment?.kind == .levels, let id = activeLayerID {
+            requestAdjustmentEditing(id)
+            return
+        }
+        if levels != nil, dockedAdjustmentTitle != nil { dockedAdjustmentRevision += 1; return }
+        if dockedAdjustmentTitle != nil {
+            requestAdjustmentNavigation { [weak self] in self?.beginLevels() }
+            return
+        }
         guard levels == nil, hueSaturation == nil, canAdjustColors else { return }
         if gradientEdit != nil {
             Task { await commitGradient(); beginLevels() }
@@ -207,10 +216,11 @@ extension EditorSession {
         if finishAdjustmentEditing(commit: true) { return }
         guard let edit = levels, !edit.committing else { return }
         if edit.settings.isIdentity { cancelLevels(); return }
+        let documentID = document?.id
         edit.committing = true
         edit.previewTask?.cancel(); edit.histogramTask?.cancel()
         isProjectBusy = true
-        defer { levels = nil; isProjectBusy = false; brushRevision += 1 }
+        defer { if levels === edit { levels = nil }; isProjectBusy = false; brushRevision += 1 }
         let job = LevelsJob(image: edit.original.image, settings: edit.settings, selection: edit.selection, mapping: edit.mapping)
         let deep: CGImage?
         do { deep = try DeepLayer.flattened(edit.original) } catch { brushError = error.localizedDescription; return }
@@ -226,7 +236,8 @@ extension EditorSession {
                 let image = try LevelsFilter.run(job)
                 return ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: "Levels")
             }.value
-            guard let index = document?.layers.firstIndex(where: { $0.id == edit.layerID }),
+            guard document?.id == documentID, levels === edit, !Task.isCancelled,
+                  let index = document?.layers.firstIndex(where: { $0.id == edit.layerID }),
                   let current = document?.layers[index], displayedAsset(for: current)?.image === edit.original.image,
                   pixelEditTransformMatches(current, transform: edit.transform) else { return }
             let edited = try layerByEditingPixels(current, asset: asset, transform: current.transform, mask: current.mask)

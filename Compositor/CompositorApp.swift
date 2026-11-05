@@ -6,6 +6,7 @@ import Sparkle
 struct CompositorApp: App {
     @NSApplicationDelegateAdaptor(CompositorApplicationDelegate.self) private var applicationDelegate
     @AppStorage("navigator.visible") private var showsNavigator = false
+    @AppStorage("adjustments.visible") private var showsAdjustments = true
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
         Button("\(kind.rawValue)…") { session.beginFilter(kind) }
@@ -152,6 +153,7 @@ struct CompositorApp: App {
                             if let preview = session.previewZoom { preview(.zoomOut) } else { session.zoomKeyboard(by: -1) }
                         }
                             .configuredKeyboardShortcut("-").disabled(session.document == nil)
+                        Toggle("Adjustments", isOn: $showsAdjustments)
                         Toggle("Navigator (300% and above)", isOn: $showsNavigator)
                         Toggle("Pixel Grid (800% and above)", isOn: Binding(get: { session.showsPixelGrid },
                                                                               set: { session.showsPixelGrid = $0 }))
@@ -324,14 +326,14 @@ struct CompositorApp: App {
                 }
                 CommandMenu("Image") {
                     Button("Curves…") { session.beginFilter(.curves) }
-                        .configuredKeyboardShortcut("m").disabled(!session.canAdjustColors || session.hueSaturation != nil)
+                        .configuredKeyboardShortcut("m").disabled(!session.canBeginDockedAdjustment(.curves))
                     Button("Levels…") { session.beginLevels() }
-                        .configuredKeyboardShortcut("l").disabled(!session.canAdjustColors || session.hueSaturation != nil)
+                        .configuredKeyboardShortcut("l").disabled(!session.canBeginLevels)
                     Button("Hue/Saturation…") { session.beginHueSaturation() }
-                        .configuredKeyboardShortcut("u").disabled(!session.canAdjustColors)
+                        .configuredKeyboardShortcut("u").disabled(!session.canBeginHueSaturation)
                     ForEach([FilterKind.blackWhite, .colorBalance, .exposure, .gradientMap, .grain], id: \.self) { kind in
                         Button("\(kind.rawValue)…") { session.beginFilter(kind) }
-                            .disabled(!session.canAdjustColors || session.hueSaturation != nil)
+                            .disabled(!session.canBeginDockedAdjustment(kind))
                     }
                     Button(session.isMaskSelected ? "Invert Mask" : "Invert") { Task { await session.invertPixels() } }
                         .configuredKeyboardShortcut("i")
@@ -383,8 +385,8 @@ struct CompositorApp: App {
                         }
                     }.disabled(!session.canEditLayers || session.document == nil)
                     Button("Edit Adjustment…") {
-                        session.adjustmentEditingID = session.activeLayerID
-                    }.disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
+                        if let id = session.activeLayerID { session.requestAdjustmentEditing(id) }
+                    }.disabled(!session.canNavigateLayers || session.activeLayer?.adjustment?.kind.isEditable != true)
                     Divider()
                     Button(session.canTransformSelection ? "Transform Selection" : "Transform Layer") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)

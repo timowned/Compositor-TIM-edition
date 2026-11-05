@@ -189,6 +189,10 @@ extension EditorSession {
     }
 
     func selectLayers(_ ids: Set<UUID>, primary: UUID?) {
+        if dockedAdjustmentTitle != nil, ids != selectedLayerIDs || primary != activeLayerID {
+            requestAdjustmentNavigation { [weak self] in self?.selectLayers(ids, primary: primary) }
+            return
+        }
         effectSelection = nil
         if ids != selectedLayerIDs, !finishText() { return }
         guard brushStroke == nil else { return }

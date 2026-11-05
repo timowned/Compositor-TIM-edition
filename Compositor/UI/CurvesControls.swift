@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CurvesControls: View {
     @Binding var settings: CurvesSettings
+    var docked = false
     @State private var selected: Int?
     @State private var dragging: Int?
     private var points: [CurvePoint] { settings.channels[settings.channel.index] }
@@ -30,7 +31,7 @@ struct CurvesControls: View {
                     context.fill(Path(ellipseIn: CGRect(x: p.x-4, y: p.y-4, width: 8, height: 8)), with: .color(selected == i ? .accentColor : .white))
                 }
             }
-            .frame(height: 260).background(Color.black.opacity(0.35))
+            .frame(height: docked ? 210 : 260).background(Color.black.opacity(0.35))
             .contentShape(Rectangle())
             .overlay { GeometryReader { geometry in
                 Color.clear.contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged { event in
@@ -54,11 +55,12 @@ struct CurvesControls: View {
                 }.onEnded { _ in dragging = nil })
             } }
             Text("Click to add a point. Drag to adjust.").font(.caption).foregroundStyle(.secondary)
-            HStack {
+            let pointLayout = docked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())
+            pointLayout {
                 if let selected, points.indices.contains(selected) {
                     Text("Input \(Int(points[selected].x)) · Output \(Int(points[selected].y))").monospacedDigit()
                 }
-                Spacer()
+                if !docked { Spacer() }
                 Button("Remove point") {
                     if let selected, selected > 0, selected < points.count-1 { settings.channels[settings.channel.index].remove(at: selected); self.selected = nil }
                 }.disabled(selected == nil || selected == 0 || selected == points.count-1)
