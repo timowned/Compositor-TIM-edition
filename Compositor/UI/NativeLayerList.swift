@@ -1054,6 +1054,8 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             edge.bottomAnchor.constraint(equalTo: bottomAnchor), edge.heightAnchor.constraint(equalToConstant: 1),
         ])
         indentation = disclosure.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 0)
+        let clippingGap = NSLayoutGuide()
+        addLayoutGuide(clippingGap)
         addLayoutGuide(thumbnailSlot)
         addLayoutGuide(maskSlot)
         maskWidth = maskSlot.widthAnchor.constraint(equalToConstant: 0)
@@ -1067,7 +1069,9 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             eye.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
             eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 32),
-            clippingIndicator.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 3),
+            clippingGap.leadingAnchor.constraint(equalTo: eye.trailingAnchor),
+            clippingGap.trailingAnchor.constraint(equalTo: thumbnail.leadingAnchor),
+            clippingIndicator.centerXAnchor.constraint(equalTo: clippingGap.centerXAnchor),
             clippingIndicator.centerYAnchor.constraint(equalTo: eye.centerYAnchor),
             clippingIndicator.widthAnchor.constraint(equalToConstant: 16),
             clippingIndicator.heightAnchor.constraint(equalToConstant: 16),
