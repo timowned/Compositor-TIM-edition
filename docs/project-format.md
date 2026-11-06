@@ -1,8 +1,8 @@
-# Compositor project format, versions 1–22
+# Compositor project format, versions 1–23
 
 A `.comp` file is a macOS document package containing `manifest.json` and an `images/` directory of `<layer UUID>.png` assets.
 
-The manifest identifies `com.compositor.project`, version `22` for new saves (versions `1`–`21` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
+The manifest identifies `com.compositor.project`, version `23` for new saves (versions `1`–`22` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
 
 Embedded PNGs preserve source pixels and transparency; transforms remain separate. Projects survive moving or deleting imported source photos. Saving uses a coordinated atomic package replacement. Unsupported versions, invalid metadata, missing assets, unsafe paths, and oversized data are rejected before replacing the live document.
 
@@ -75,3 +75,5 @@ Version 21 adds the `Reduce Noise` adjustment kind, its settings in a `reduceNoi
 Version 22 adds optional `smartFilters` to raster layer records. It is an ordered array of objects with `id` (UUID), `adjustment` (the existing `LayerAdjustment` settings schema), and `enabled` (Boolean). Operations apply in array order, from first to last, in the layer’s original pixel grid before masks, effects, opacity and blending. Supported kinds are `Gaussian Blur`, `Motion Blur`, `Sharpen`, `Add Noise` and `Reduce Noise`. Noise stores its seed so previews and reopened projects retain the same pattern. Each operation renders within the source image extent. Gaussian Blur carries optional `blurPreserveTransparency` in its adjustment settings (missing defaults to false); when true, it preserves the source alpha while softening color. This field is also supported on Gaussian Blur adjustment layers starting in version 22.
 
 A stack may contain at most 100 operations with unique IDs within its layer; unsupported kinds, invalid settings, duplicate IDs and stacks attached to folders, adjustment layers, live shapes, live text, animations or layers without pixels are rejected. Missing stacks default to empty. Versions before 22 cannot contain this metadata. The stack is separate from the image asset: project saves always embed the original raster pixels, while flattened exports evaluate the stack. Duplicating or copying a layer copies its settings and assigns independent filter IDs. The filter panel previews metadata temporarily; Apply records one undoable edit, and Cancel restores the prior stack. Expansion and selection state are session-only.
+
+Version 23 preserves explicitly created empty Smart Filter stacks as `smartFilters: []`. Missing metadata is an ordinary layer; nonempty version 22 stacks continue to work. Create Smart Filter initializes the editable stack without adding an effect or changing pixels.

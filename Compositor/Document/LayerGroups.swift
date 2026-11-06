@@ -70,7 +70,7 @@ extension ImageLayer {
     }
     var hierarchyRecord: ProjectLayerRecord {
         ProjectLayerRecord(id: id, name: name, isVisible: isVisible, transform: transform,
-            imageFile: asset?.file(for: id), parentID: parentID, isGroup: isGroup, opacity: opacity, blendMode: blendMode, maskFile: mask == nil ? nil : "\(id.uuidString).mask.png", maskEnabled: mask?.isEnabled, maskSourceID: maskSourceID, adjustment: adjustment, smartFilters: smartFilters.isEmpty ? nil : smartFilters, maskPlacement: mask?.placement, maskLinked: mask?.isLinked)
+            imageFile: asset?.file(for: id), parentID: parentID, isGroup: isGroup, opacity: opacity, blendMode: blendMode, maskFile: mask == nil ? nil : "\(id.uuidString).mask.png", maskEnabled: mask?.isEnabled, maskSourceID: maskSourceID, adjustment: adjustment, smartFilters: hasSmartFilters ? smartFilters : nil, maskPlacement: mask?.placement, maskLinked: mask?.isLinked)
     }
 }
 nonisolated extension ProjectLayerRecord {

@@ -21,6 +21,28 @@ import Testing
         return s
     }
 
+    @Test func createSmartFilterInitializesEmptyStackAndPersistsWithoutChangingPixels() async throws {
+        let s = try session()
+        let source = try #require(s.activeLayer?.asset?.image)
+        #expect(s.canCreateSmartFilter)
+        s.createSmartFilter()
+        #expect(s.activeLayer?.hasSmartFilters == true)
+        #expect(s.activeLayer?.smartFilters.isEmpty == true)
+        #expect(s.activeLayer?.asset?.image === source)
+        #expect(s.filterEdit == nil && !s.canCreateSmartFilter)
+        s.undo()
+        #expect(s.activeLayer?.hasSmartFilters == false)
+        s.redo()
+        let snapshot = try #require(s.projectSnapshot())
+        #expect(snapshot.manifest.layers.last?.smartFilters == [])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Smart-empty-\(UUID()).comp")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await ProjectStore.shared.save(snapshot, to: url)
+        let loaded = try await ProjectStore.shared.load(from: url)
+        #expect(loaded.documentLayers.last?.hasSmartFilters == true)
+        #expect(loaded.documentLayers.last?.smartFilters.isEmpty == true)
+    }
+
     @Test func applyCancelPreviewAndUndoKeepOriginalPixels() async throws {
         let s = try session()
         let source = try #require(s.activeLayer?.asset?.image)
@@ -105,7 +127,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url) }
         try await ProjectStore.shared.save(snapshot, to: url)
         let loaded = try await ProjectStore.shared.load(from: url)
-        #expect(loaded.manifest.version == 22)
+        #expect(loaded.manifest.version == ProjectManifest.current)
         #expect(loaded.documentLayers.last?.smartFilters == expected)
         #expect(try pixels(#require(loaded.images[layerID]?.image)) == pixels(source))
         s.duplicateActiveLayer()

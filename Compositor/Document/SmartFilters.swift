@@ -41,6 +41,21 @@ struct SmartFilterAssetCacheEntry {
 }
 
 extension EditorSession {
+    var canCreateSmartFilter: Bool {
+        guard canEditLayers, !isMaskSelected, selectedLayerIDs.count == 1, let layer = activeLayer else { return false }
+        return !layer.hasSmartFilters && !layer.isGroup && layer.adjustment == nil
+            && layer.shape == nil && layer.text == nil && layer.gifAnimation == nil
+    }
+
+    func createSmartFilter() {
+        guard canCreateSmartFilter, let id = activeLayerID,
+              let index = document?.layers.firstIndex(where: { $0.id == id }) else { return }
+        beginEdit("Create Smart Filter")
+        document?.layers[index].smartFiltersCreated = true
+        endEdit()
+        collapsedSmartFilterLayerIDs.remove(id)
+    }
+
     func canAddSmartFilter(_ kind: AdjustmentKind) -> Bool {
         guard (canEditLayers || (dockedAdjustmentTitle != nil && canNavigateLayers)), !isMaskSelected, selectedLayerIDs.count == 1,
               let layer = activeLayer else { return false }

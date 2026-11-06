@@ -84,7 +84,7 @@ struct NativeLayerList: NSViewRepresentable {
                 // Selection never reloads cells or recreates thumbnails. A depth change can keep the very same picture
                 // (Convert to 16-Bit on an 8-bit layer), so its tag is compared too.
                 let changed = IndexSet(next.indices.filter {
-                    editableChanged || expansionChanged || smartExpansionChanged || (old[$0].name != next[$0].name || old[$0].isVisible != next[$0].isVisible || old[$0].size != next[$0].size || old[$0].parentID != next[$0].parentID || old[$0].isGroup != next[$0].isGroup || old[$0].asset?.image !== next[$0].asset?.image || old[$0].depthLabel != next[$0].depthLabel || (old[$0].liveText != nil) != (next[$0].liveText != nil) || old[$0].effects != next[$0].effects || old[$0].smartFilters != next[$0].smartFilters || old[$0].mask != next[$0].mask || old[$0].maskSourceID != next[$0].maskSourceID) || previousDetails[next[$0].id]?.depth != rowDetails[next[$0].id]?.depth || previousDetails[next[$0].id]?.visible != rowDetails[next[$0].id]?.visible
+                    editableChanged || expansionChanged || smartExpansionChanged || (old[$0].name != next[$0].name || old[$0].isVisible != next[$0].isVisible || old[$0].size != next[$0].size || old[$0].parentID != next[$0].parentID || old[$0].isGroup != next[$0].isGroup || old[$0].asset?.image !== next[$0].asset?.image || old[$0].depthLabel != next[$0].depthLabel || (old[$0].liveText != nil) != (next[$0].liveText != nil) || old[$0].effects != next[$0].effects || old[$0].smartFilters != next[$0].smartFilters || old[$0].smartFiltersCreated != next[$0].smartFiltersCreated || old[$0].mask != next[$0].mask || old[$0].maskSourceID != next[$0].maskSourceID) || previousDetails[next[$0].id]?.depth != rowDetails[next[$0].id]?.depth || previousDetails[next[$0].id]?.visible != rowDetails[next[$0].id]?.visible
                 })
                 let resized = IndexSet(next.indices.filter {
                     Self.rowHeight(for: old[$0], collapsed: previousCollapsedSmartFilters) != Self.rowHeight(for: next[$0], collapsed: session.collapsedSmartFilterLayerIDs)
@@ -224,17 +224,9 @@ struct NativeLayerList: NSViewRepresentable {
             addMaskItem.isEnabled = session.canEditMask && session.activeLayer?.mask == nil
             menu.addItem(addMaskItem)
 
-            let smartItem = NSMenuItem(title: "Add Smart Filter", action: nil, keyEquivalent: "")
-            let smartMenu = NSMenu(title: "Add Smart Filter")
-            for kind in SmartFilter.supportedKinds {
-                let item = NSMenuItem(title: kind.rawValue + "…", action: #selector(addSmartFilterAction(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = kind.rawValue
-                item.isEnabled = session.canAddSmartFilter(kind)
-                smartMenu.addItem(item)
-            }
-            smartItem.submenu = smartMenu
-            smartItem.isEnabled = SmartFilter.supportedKinds.contains { session.canAddSmartFilter($0) }
+            let smartItem = NSMenuItem(title: "Create Smart Filter", action: #selector(createSmartFilterAction), keyEquivalent: "")
+            smartItem.target = self
+            smartItem.isEnabled = session.canCreateSmartFilter
             menu.addItem(smartItem)
 
             // 9. Enable Mask / Disable Mask
@@ -279,9 +271,8 @@ struct NativeLayerList: NSViewRepresentable {
 
         func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
             switch menuItem.action {
-            case #selector(addSmartFilterAction(_:)):
-                guard let value = menuItem.representedObject as? String, let kind = AdjustmentKind(rawValue: value) else { return false }
-                return session.canAddSmartFilter(kind)
+            case #selector(createSmartFilterAction):
+                return session.canCreateSmartFilter
             case #selector(duplicateLayerAction):
                 return session.canEditLayers && session.activeLayer != nil
             case #selector(renameLayerAction):
@@ -322,10 +313,7 @@ struct NativeLayerList: NSViewRepresentable {
             }
         }
 
-        @objc func addSmartFilterAction(_ sender: NSMenuItem) {
-            guard let value = sender.representedObject as? String, let kind = AdjustmentKind(rawValue: value) else { return }
-            session.addSmartFilter(kind)
-        }
+        @objc func createSmartFilterAction() { session.createSmartFilter() }
 
         @objc func exportLayersAction(_ sender: Any?) {
             guard let export = session.exportsLayers else { return }
@@ -407,7 +395,7 @@ struct NativeLayerList: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
         static func rowHeight(for layer: ImageLayer, collapsed: Set<UUID>) -> CGFloat {
-            let smartRows = layer.smartFilters.isEmpty ? 0 : 1 + (collapsed.contains(layer.id) ? 0 : layer.smartFilters.count)
+            let smartRows = !layer.hasSmartFilters ? 0 : 1 + (collapsed.contains(layer.id) ? 0 : layer.smartFilters.count)
             return 52 + CGFloat((layer.effects?.kinds.count ?? 0) + smartRows) * 24
         }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
@@ -803,7 +791,7 @@ final class LayerTableView: NSTableView {
         guard row >= 0 else { return false }
         if displayedRows.indices.contains(row), displayedRows[row].isGroup == true { return false }
         let rect = rect(ofRow: row)
-        if displayedRows.indices.contains(row), !displayedRows[row].smartFilters.isEmpty {
+        if displayedRows.indices.contains(row), displayedRows[row].hasSmartFilters {
             // Child rows own their full area, including Option-drag. The parent keeps its clipping strip.
             return point.y >= rect.minY + 52 - Self.clippingStrip && point.y < rect.minY + 52
         }
@@ -1127,7 +1115,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             row.widthAnchor.constraint(equalTo: effectRows.widthAnchor).isActive = true
             return row
         }
-        if !layer.smartFilters.isEmpty {
+        if layer.hasSmartFilters {
             let collapsed = session.collapsedSmartFilterLayerIDs.contains(layer.id)
             // Smaller child steps keep filter names usable in the narrow Layers panel, including nested folders.
             let indent = CGFloat(min(depth, 4)) * 12 + (layer.maskSourceID == nil ? 0 : 12)

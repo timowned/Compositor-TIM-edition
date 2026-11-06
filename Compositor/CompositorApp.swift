@@ -391,12 +391,8 @@ struct CompositorApp: App {
                             Button(kind.rawValue + "…") { session.addAdjustment(kind) }
                         }
                     }.disabled(!session.canEditLayers || session.document == nil)
-                    Menu("Add Smart Filter") {
-                        ForEach(SmartFilter.supportedKinds, id: \.self) { kind in
-                            Button(kind.rawValue + "…") { session.addSmartFilter(kind) }
-                                .disabled(!session.canAddSmartFilter(kind))
-                        }
-                    }.disabled(!SmartFilter.supportedKinds.contains { session.canAddSmartFilter($0) })
+                    Button("Create Smart Filter") { session.createSmartFilter() }
+                        .disabled(!session.canCreateSmartFilter)
                     Button("Edit Adjustment…") {
                         if let id = session.activeLayerID { session.requestAdjustmentEditing(id) }
                     }.disabled(!session.canNavigateLayers || session.activeLayer?.adjustment?.kind.isEditable != true)

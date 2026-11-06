@@ -5,7 +5,7 @@ struct ImageLayer: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.name == rhs.name && lhs.isVisible == rhs.isVisible && lhs.transform == rhs.transform
             && lhs.asset?.image === rhs.asset?.image && lhs.parentID == rhs.parentID && lhs.isGroup == rhs.isGroup && lhs.opacity == rhs.opacity && lhs.blendMode == rhs.blendMode && lhs.mask == rhs.mask && lhs.maskSourceID == rhs.maskSourceID && lhs.adjustment == rhs.adjustment && lhs.shape == rhs.shape && lhs.text == rhs.text && lhs.effects == rhs.effects
-            && lhs.gifAnimation == rhs.gifAnimation && lhs.smartFilters == rhs.smartFilters
+            && lhs.gifAnimation == rhs.gifAnimation && lhs.smartFilters == rhs.smartFilters && lhs.smartFiltersCreated == rhs.smartFiltersCreated
     }
     let id: UUID
     var asset: ImportedImage?
@@ -22,6 +22,8 @@ struct ImageLayer: Identifiable, Equatable {
     /// Masks scoped to frames in an imported GIF. The frames remain part of this one layer.
     var gifAnimation: GIFAnimation? = nil
     var smartFilters: [SmartFilter] = []
+    var smartFiltersCreated = false
+    var hasSmartFilters: Bool { smartFiltersCreated || !smartFilters.isEmpty }
     var adjustment: LayerAdjustment?
     /// Set on layers the Shape tool made; see `liveShape`.
     var shape: LayerShape?
@@ -44,7 +46,7 @@ struct ImageLayer: Identifiable, Equatable {
         self.name = name
     }
 
-    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil, smartFilters: [SmartFilter] = []) {
+    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil, smartFilters: [SmartFilter] = [], smartFiltersCreated: Bool = false) {
         self.id = id
         self.asset = asset
         self.name = name
@@ -57,6 +59,7 @@ struct ImageLayer: Identifiable, Equatable {
         self.mask = mask
         self.gifAnimation = gifAnimation
         self.smartFilters = smartFilters
+        self.smartFiltersCreated = smartFiltersCreated
         self.maskSourceID = maskSourceID
         self.adjustment = adjustment
         self.shape = shape
