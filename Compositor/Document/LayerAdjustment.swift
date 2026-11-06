@@ -264,6 +264,15 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
 
 extension EditorSession {
     func addAdjustment(_ kind: AdjustmentKind) {
+        if dockedAdjustmentTitle != nil {
+            guard canNavigateLayers else { return }
+            let documentID = document?.id
+            requestAdjustmentNavigation { [weak self] in
+                guard let self, self.document?.id == documentID else { return }
+                self.addAdjustment(kind)
+            }
+            return
+        }
         guard canEditLayers, let document, document.layers.count < 10_000 else { return }
         var layer = ImageLayer(name: kind.rawValue, blankSize: document.size)
         var adjustment = LayerAdjustment(kind: kind)

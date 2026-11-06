@@ -4,14 +4,18 @@ struct LayersPanel: View {
     @Bindable var session: EditorSession
     /// Dragging the panel's left edge sets it, within `widths`.
     var width: CGFloat = 261
+    var showsHeader = true
+    var showsFooter = true
     /// No narrower than the footer: its icons can't shrink, and a footer wider than the panel pushed everything in
     /// it out past both edges, over the edge that resizes it.
     static let widths: ClosedRange<Double> = 261...372
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LayersHeader(session: session)
-            Divider()
+            if showsHeader {
+                LayersHeader(session: session)
+                Divider()
+            }
             LayerAppearanceControls(session: session, layerID: session.activeLayerID).id(session.activeLayerID)
             Divider()
             if let layers = session.document?.layers, !layers.isEmpty {
@@ -31,14 +35,14 @@ struct LayersPanel: View {
                     Text(session.document == nil ? "Create a canvas or import a file." : "Import a file or add a blank layer.")
                 }
             }
-            Divider()
-            LayersFooter(session: session)
+            if showsFooter {
+                Divider()
+                LayersFooter(session: session)
+            }
 
         }
         .frame(width: width)
-        .task(id: session.adjustmentEditingID) {
-            if let id = session.adjustmentEditingID { await session.beginAdjustmentEditing(id) }
-        }
+
     }
 }
 

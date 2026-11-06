@@ -6,7 +6,6 @@ struct ContentView: View {
     @AppStorage("layersPanelWidth") private var layersPanelWidth = 261.0
     @AppStorage("navigator.visible") private var showsNavigator = false
     @AppStorage("adjustments.visible") private var showsAdjustments = true
-    @AppStorage("adjustments.collapsed") private var adjustmentsCollapsed = false
     @Bindable var session: EditorSession
     var applicationDelegate: CompositorApplicationDelegate? = nil
     @Environment(\.openWindow) private var openWindow
@@ -262,7 +261,6 @@ struct ContentView: View {
         .onChange(of: session.dockedAdjustmentRevision) { _, _ in
             if session.dockedAdjustmentTitle != nil {
                 showsAdjustments = true
-                adjustmentsCollapsed = false
             }
         }
         // The picker can stay open when Adjustments is hidden or collapsed.

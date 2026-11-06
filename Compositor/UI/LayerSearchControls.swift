@@ -102,6 +102,8 @@ extension EditorSession {
 /// empty search, or the close button, puts the title back.
 struct LayersHeader: View {
     @Bindable var session: EditorSession
+    var adjustmentsSelected: Binding<Bool>? = nil
+    var showsAdjustmentsTab = true
     @State private var searching = false
     /// Whether the funnel's type-filter panel is open.
     @State private var isPresentingFilter = false
@@ -112,7 +114,14 @@ struct LayersHeader: View {
                 LayerSearchField(text: $session.layerSearchText) { searching = false }
                     .padding(.trailing, 6)
             } else {
-                Text("Layers").font(.system(size: 12, weight: .semibold))
+                if let selection = adjustmentsSelected {
+                    panelTab("Layers", selected: !selection.wrappedValue) { selection.wrappedValue = false }
+                    if showsAdjustmentsTab {
+                        panelTab("Adjustments", selected: selection.wrappedValue) { selection.wrappedValue = true }
+                    }
+                } else {
+                    Text("Layers").font(.system(size: 12, weight: .semibold))
+                }
                 Spacer()
             }
             Button {
@@ -123,17 +132,34 @@ struct LayersHeader: View {
                 .help(searching ? "Close the search" : "Search layers by name")
                 .accessibilityLabel(searching ? "Close search" : "Search layers")
                 .accessibilityIdentifier("layerSearchButton")
+                .disabled(session.document?.layers.isEmpty != false || adjustmentsSelected?.wrappedValue == true)
             Button { isPresentingFilter.toggle() } label: {
                 headerIcon("line.3.horizontal.decrease", active: !session.layerTypeFilter.isEmpty)
             }
             .buttonStyle(.plain)
             .help("Show only some kinds of layer").accessibilityLabel("Filter the layer list")
             .popover(isPresented: $isPresentingFilter) { typeFilterPopover }
+            .disabled(session.document?.layers.isEmpty != false || adjustmentsSelected?.wrappedValue == true)
         }
         // As tall as the search field, so the row keeps its height when the title turns into one.
         .frame(height: 30)
-        .padding(.leading, 18).padding(.trailing, 10).padding(.vertical, 10)
-        .disabled(session.document?.layers.isEmpty != false)
+        .padding(.leading, adjustmentsSelected == nil ? 18 : 10).padding(.trailing, 10).padding(.vertical, 10)
+        .onChange(of: adjustmentsSelected?.wrappedValue) { _, selected in
+            if selected == true { searching = false; isPresentingFilter = false }
+        }
+    }
+
+    private func panelTab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 12, weight: .semibold))
+                .padding(.horizontal, 10).frame(height: 30)
+                .background {
+                    if selected { Capsule().fill(Color.primary.opacity(0.10)).overlay { Capsule().strokeBorder(.primary.opacity(0.25), lineWidth: 1) } }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title + " tab")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// A title-row icon with room around it to click: the whole square, not just the glyph.

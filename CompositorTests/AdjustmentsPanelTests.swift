@@ -4,16 +4,6 @@ import Testing
 @testable import Compositor
 
 @MainActor struct AdjustmentsPanelTests {
-    @Test func shrinkingSidebarLeavesLayersUsableWithoutChangingPreference() {
-        let preference = 420.0
-        #expect(AdjustmentsPanelLayout.height(preferred: preference, available: 500) == 272)
-        #expect(AdjustmentsPanelLayout.height(preferred: preference, available: 800) == preference)
-        #expect(AdjustmentsPanelLayout.height(preferred: .nan, available: 800) == 300)
-        #expect(AdjustmentsPanelLayout.height(preferred: -20, available: 800) == 120)
-        #expect(AdjustmentsPanelLayout.height(preferred: preference, available: 130) >= 0)
-        #expect(AdjustmentsPanelLayout.height(preferred: preference, available: 130) <= 130)
-    }
-
     @Test(arguments: [261.0, 372.0])
     func levelsControlsFitSidebar(_ width: Double) {
         let session = EditorSession()
@@ -40,6 +30,43 @@ import Testing
         let host = NSHostingView(rootView: FilterSheet(session: session, docked: true).fixedSize())
         #expect(host.fittingSize.width <= width, "\(kind.rawValue) needs \(host.fittingSize.width) points")
         session.cancelFilter()
+    }
+
+    @Test func openingAdjustmentsSelectsTheirTabAndManualLayersChoiceKeepsEditor() throws {
+        let session = try pixelSession()
+        #expect(!session.showsAdjustmentTab)
+        session.beginLevels()
+        #expect(session.showsAdjustmentTab && session.levels != nil)
+        session.showsAdjustmentTab = false
+        #expect(session.levels != nil)
+        session.cancelLevels()
+        session.beginHueSaturation()
+        #expect(session.showsAdjustmentTab && session.hueSaturation != nil)
+        session.cancelHueSaturation()
+        session.showsAdjustmentTab = false
+        session.beginFilter(.curves)
+        #expect(session.showsAdjustmentTab && session.filterEdit?.kind == .curves)
+        session.cancelFilter()
+    }
+
+    @Test func adjustmentLayerOpensTabAndProjectsKeepIndependentTabChoices() throws {
+        let first = try pixelSession()
+        let second = try pixelSession()
+        first.addAdjustment(.curves)
+        #expect(first.showsAdjustmentTab)
+        #expect(!second.showsAdjustmentTab)
+        first.showsAdjustmentTab = false
+        #expect(first.adjustmentEditingID != nil)
+    }
+
+    @Test func anotherAdjustmentCanBeAddedFromTheSharedFooter() async throws {
+        let session = try pixelSession()
+        session.beginLevels()
+        session.showsAdjustmentTab = false
+        session.addAdjustment(.curves)
+        for _ in 0..<100 where session.adjustmentNavigationPending { await Task.yield() }
+        #expect(session.activeLayer?.adjustment?.kind == .curves)
+        #expect(session.showsAdjustmentTab)
     }
 
     private func pixelSession() throws -> EditorSession {

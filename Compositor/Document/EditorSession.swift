@@ -226,7 +226,10 @@ final class EditorSession {
     @ObservationIgnored var dockedAdjustmentAppliedImage: CGImage?
     @ObservationIgnored var dockedAdjustmentRenderFailed = false
     @ObservationIgnored var dockedAdjustmentRenderGeneration = 0
-    var dockedAdjustmentRevision = 0
+    var showsAdjustmentTab = false
+    var dockedAdjustmentRevision = 0 {
+        didSet { if dockedAdjustmentTitle != nil { showsAdjustmentTab = true } }
+    }
     @ObservationIgnored var adjustmentEditGeneration = 0
     var adjustmentNavigationPending = false
     var adjustmentResolutionPresented = false
