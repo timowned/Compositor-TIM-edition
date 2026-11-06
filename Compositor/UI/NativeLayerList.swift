@@ -1029,7 +1029,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         disabledMaskMark.textColor = .systemRed
         disabledMaskMark.isHidden = true
         depthTag.isHidden = true
-        clippingIndicator.image = NSImage(systemSymbolName: "arrow.turn.down.right", accessibilityDescription: "Clipping mask")
+        clippingIndicator.image = NSImage(systemSymbolName: "arrow.turn.left.down", accessibilityDescription: "Clipping mask")
         clippingIndicator.contentTintColor = .secondaryLabelColor
         clippingIndicator.imageScaling = .scaleProportionallyDown
         clippingIndicator.isHidden = true
