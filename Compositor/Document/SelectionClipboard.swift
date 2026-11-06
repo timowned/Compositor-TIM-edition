@@ -64,14 +64,14 @@ extension EditorSession {
         ? .general : .withUniqueName()
 
     var canCopyCanvas: Bool {
-        document != nil && canStartProjectOperation && hueSaturation == nil && filterEdit == nil
+        document != nil && canStartProjectOperation && (dockedAdjustmentTitle != nil || (hueSaturation == nil && filterEdit == nil))
             && gradientEdit == nil && pixelMove == nil && colorPicker == nil && transformEdit == nil
     }
 
     /// File-menu copies always take the whole saved-size canvas, independently of the pixel selection.
     @discardableResult
     func copyCanvas(_ format: CanvasClipboardFormat, to pasteboard: NSPasteboard = EditorSession.pasteboard) async -> Bool {
-        guard canCopyCanvas, let snapshot = projectSnapshot() else { return false }
+        guard canCopyCanvas, await flushDockedAdjustment(), let snapshot = projectSnapshot() else { return false }
         isProjectBusy = true
         defer { isProjectBusy = false }
         do {

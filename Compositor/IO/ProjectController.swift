@@ -18,7 +18,8 @@ final class ProjectController {
         session.exportsLayers = { [weak self] in await self?.exportLayers() }
     }
 
-    private func begin() -> Bool {
+    private func begin() async -> Bool {
+        guard await session.flushDockedAdjustment() else { return false }
         guard session.canStartProjectOperation else { return false }
         session.cancelCrop()
         session.commitTransform()
@@ -31,7 +32,7 @@ final class ProjectController {
         guard session.document != nil else { return false }
         // Another save still writing finishes first; then this one saves whatever has changed since.
         await finishWriting()
-        guard begin() else { return false }
+        guard await begin() else { return false }
         let prepared = await prepareSave(asNew: asNew)
         // Only the snapshot (and the Save panel) holds the tools. The document is captured, so editing can go on
         // while the package is written in the background, as in Photoshop.
@@ -46,7 +47,7 @@ final class ProjectController {
 
     /// File › Export PNG…: the flattened canvas, lossless, straight to a save panel.
     func exportPNG() async {
-        guard session.document != nil, begin() else { return }
+        guard session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         guard let snapshot = session.projectSnapshot() else { return }
         guard let url = await savePanel(for: .png) else { return }
@@ -59,7 +60,7 @@ final class ProjectController {
     /// The layer list's Export Layers as PNGs…: each selected layer on its own, trimmed to its pixels and named after it.
     /// One layer goes to a save panel; several to a folder, replacing files of the same names there once asked.
     func exportLayers() async {
-        guard session.document != nil, begin() else { return }
+        guard session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         guard let snapshot = session.projectSnapshot() else { return }
         let selected = session.selectedLayerIDs.isEmpty ? Set(session.activeLayerID.map { [$0] } ?? []) : session.selectedLayerIDs
@@ -141,7 +142,7 @@ final class ProjectController {
     /// File › Export As…: still images or animation timelines, sized and previewed first. Export JPEG…
     /// opens it on JPEG.
     func exportAs(start: ExportFormat? = nil) async {
-        guard let window, session.document != nil, begin() else { return }
+        guard let window, session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         guard let snapshot = session.projectSnapshot() else { return }
         do {
@@ -194,7 +195,8 @@ final class ProjectController {
         return response == .OK ? panel.url : nil
     }
     func canvasSize() async {
-        guard let window, let document = session.document, begin() else { return }
+        guard await session.prepareForAdjustmentNavigation() else { return }
+        guard let window, let document = session.document, await begin() else { return }
         defer { session.isProjectBusy = false }
         let options: CanvasSizeOptions? = await withCheckedContinuation { continuation in
             let sheet = NSWindow()
@@ -216,7 +218,8 @@ final class ProjectController {
     }
 
     func imageSize() async {
-        guard let window, let document = session.document, begin() else { return }
+        guard await session.prepareForAdjustmentNavigation() else { return }
+        guard let window, let document = session.document, await begin() else { return }
         defer { session.isProjectBusy = false }
         let options: ImageSizeOptions? = await withCheckedContinuation { continuation in
             let sheet = NSWindow()
@@ -238,7 +241,8 @@ final class ProjectController {
     }
 
     func trim() async {
-        guard let window, session.document != nil, begin() else { return }
+        guard await session.prepareForAdjustmentNavigation() else { return }
+        guard let window, session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         let options: TrimOptions? = await withCheckedContinuation { continuation in
             let sheet = NSWindow()
@@ -297,6 +301,7 @@ final class ProjectController {
 
     /// The document as it is now, and where it goes: asks with the Save panel when it has no file yet (or Save As).
     private func prepareSave(asNew: Bool) async -> (snapshot: ProjectSnapshot, destination: URL, revision: UUID)? {
+        session.separateDockedAdjustmentUndoStep()
         let revision = session.history.currentRevision
         guard let snapshot = session.projectSnapshot() else { return nil }
         var destination = asNew ? nil : session.projectURL
@@ -349,7 +354,7 @@ final class ProjectController {
     @discardableResult
     func open(_ suppliedURL: URL? = nil) async -> Bool {
         if let workspace { return await workspace.open(suppliedURL) }
-        guard begin() else { return false }
+        guard await begin() else { return false }
         defer { session.isProjectBusy = false }
         var source = suppliedURL
         if source == nil {
@@ -397,7 +402,7 @@ final class ProjectController {
 
     func newCanvas() async {
         if let workspace { workspace.newCanvas(); return }
-        guard begin() else { return }
+        guard await begin() else { return }
         let proceed = await confirmReplacement()
         session.isProjectBusy = false
         if proceed { session.clearProject(); stopWatchingProject() }
@@ -407,7 +412,7 @@ final class ProjectController {
         if let workspace, let tab = workspace.tabs.first(where: { $0.controller === self }) {
             await workspace.close(tab.id); return
         }
-        guard begin() else { return }
+        guard await begin() else { return }
         let proceed = await confirmReplacement()
         session.isProjectBusy = false
         if proceed {
@@ -418,7 +423,7 @@ final class ProjectController {
     }
 
     func confirmQuit() async -> Bool {
-        guard begin() else { return false }
+        guard await begin() else { return false }
         defer { session.isProjectBusy = false }
         return await confirmReplacement()
     }

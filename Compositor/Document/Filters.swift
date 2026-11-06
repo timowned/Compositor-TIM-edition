@@ -967,6 +967,11 @@ extension EditorSession {
             catch { brushError = error.localizedDescription }
         }
         if previewAdjustmentEditing(preview: preview) { return }
+        if edit.kind.isStandardAdjustment, !edit.repeating {
+            edit.preview = true
+            persistDockedFilter(edit)
+            return
+        }
         if edit.kind.isAutomatic, edit.preparedPreview != nil, edit.preparedSettings == edit.settings { brushRevision += 1; return }
         guard preview else {
             edit.pending = nil; edit.preparedPreview = nil; brushRevision += 1
@@ -1034,6 +1039,15 @@ extension EditorSession {
     }
 
     func cancelFilter() {
+        if dockedAdjustmentTitle != nil {
+            if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
+            if dockedAdjustmentRenderTask == nil {
+                if !finishAdjustmentEditing(commit: true) { closeDockedRasterEditor() }
+            } else {
+                Task { await resolveDockedAdjustment(.apply) }
+            }
+            return
+        }
         // A filter color still being picked goes with the panel.
         if case .gradientMap = colorPicker?.target { closeColorPicker(commit: false) }
         if case .vignette = colorPicker?.target { closeColorPicker(commit: false) }
@@ -1051,6 +1065,12 @@ extension EditorSession {
     }
 
     func commitFilter() async {
+        if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
+        if dockedAdjustmentTitle != nil {
+            guard await flushDockedAdjustment() else { return }
+            if !finishAdjustmentEditing(commit: true) { closeDockedRasterEditor() }
+            return
+        }
         if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
         if case .vignette = colorPicker?.target { closeColorPicker(commit: true) }
         if case .rimLight = colorPicker?.target { closeColorPicker(commit: true) }

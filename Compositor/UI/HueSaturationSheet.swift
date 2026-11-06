@@ -33,12 +33,17 @@ struct HueSaturationSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: docked ? 12 : 16) {
-            let headerLayout = docked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+            let headerLayout = docked && showsSpectrum
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: docked ? 8 : 12))
             headerLayout {
                 Picker("Range", selection: settings.range) {
                     ForEach(ColorRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.menu).frame(width: 160).labelsHidden().disabled(current.colorize)
+                .pickerStyle(.menu).labelsHidden()
+                    .frame(width: docked ? nil : 160)
+                    .frame(maxWidth: docked ? .infinity : nil, alignment: .leading)
+                    .disabled(current.colorize)
                 if !docked { Spacer() }
                 samplingControls
             }
@@ -58,19 +63,21 @@ struct HueSaturationSheet: View {
                     settings.wrappedValue = colorize ? .colorizeStart : HueSaturationSettings()
                 }))
                 // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-                if session.adjustmentOriginal == nil { Toggle("Preview", isOn: preview) }
-                Button("Reset") { settings.wrappedValue = current.colorize ? .colorizeStart : HueSaturationSettings() }
+                if !docked && session.adjustmentOriginal == nil { Toggle("Preview", isOn: preview) }
+                Button("Reset") { if docked { session.separateDockedAdjustmentUndoStep() }; settings.wrappedValue = current.colorize ? .colorizeStart : HueSaturationSettings() }
                 if !docked { Spacer() }
             }
             if session.adjustmentOriginal == nil && session.selection != nil {
                 Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelHueSaturation() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { Task { await session.commitHueSaturation() } }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+            if !docked {
+                Divider()
+                HStack {
+                    Button("Cancel") { session.cancelHueSaturation() }.configuredNativeShortcut(.escape)
+                    Spacer()
+                    Button("OK") { Task { await session.commitHueSaturation() } }
+                        .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                }
             }
         }
         .padding(docked ? 12 : 24).frame(width: docked ? nil : 460)

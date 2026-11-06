@@ -178,72 +178,26 @@ extension EditorSession {
     }
     func updateLevels(_ settings: LevelsSettings, preview: Bool) {
         guard let edit = levels, !edit.committing else { return }
-        edit.settings = settings; edit.preview = preview
-        if previewAdjustmentEditing(preview: preview) { return }
-        if !preview || settings.isIdentity {
-            edit.previewTask?.cancel(); edit.previewTask = nil; edit.pending = nil
-            edit.preparedPreview = nil; brushRevision += 1
-            return
-        }
-        edit.pending = edit.previewJob
-        renderLevelsPreview(edit)
-    }
-    private func renderLevelsPreview(_ edit: LevelsEdit) {
-        guard levels === edit, edit.previewTask == nil, let job = edit.pending else { return }
-        edit.pending = nil
-        let hdr = edit.hdrPreviewSource
-        edit.previewTask = Task { @MainActor [weak self, weak edit] in
-            let result = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                // An HDR layer, as OK makes it: highlights divided down to within white and multiplied back.
-                guard let hdr else { return try? LevelsFilter.run(job) }
-                return try? DeepLayer.dithered(DeepLayer.normalizing(hdr) { normal in
-                    try LevelsFilter.run(LevelsJob(image: normal, settings: job.settings, selection: job.selection, mapping: job.mapping))
-                })
-            }.value
-            guard let self, let edit, self.levels === edit, !Task.isCancelled else { return }
-            edit.previewTask = nil
-            if edit.preview, !edit.settings.isIdentity { edit.preparedPreview = result; self.brushRevision += 1 }
-            self.renderLevelsPreview(edit)
-        }
+        edit.settings = settings; edit.preview = true
+        if previewAdjustmentEditing(preview: true) { return }
+        persistDockedLevels(edit)
     }
     func cancelLevels() {
+        if dockedAdjustmentTitle != nil {
+            if dockedAdjustmentRenderTask == nil {
+                if !finishAdjustmentEditing(commit: true) { closeDockedRasterEditor() }
+            } else {
+                Task { await resolveDockedAdjustment(.apply) }
+            }
+            return
+        }
         if finishAdjustmentEditing(commit: false) { return }
         guard let edit = levels, !edit.committing else { return }
         edit.previewTask?.cancel(); edit.histogramTask?.cancel()
         levels = nil; brushRevision += 1
     }
     func commitLevels() async {
-        if finishAdjustmentEditing(commit: true) { return }
-        guard let edit = levels, !edit.committing else { return }
-        if edit.settings.isIdentity { cancelLevels(); return }
-        let documentID = document?.id
-        edit.committing = true
-        edit.previewTask?.cancel(); edit.histogramTask?.cancel()
-        isProjectBusy = true
-        defer { if levels === edit { levels = nil }; isProjectBusy = false; brushRevision += 1 }
-        let job = LevelsJob(image: edit.original.image, settings: edit.settings, selection: edit.selection, mapping: edit.mapping)
-        let deep: CGImage?
-        do { deep = try DeepLayer.flattened(edit.original) } catch { brushError = error.localizedDescription; return }
-        do {
-            let asset = try await Task.detached(priority: .userInitiated) {
-                // A 16-bit layer keeps its precision (`DeepLayer.run`).
-                if let deep {
-                    let result = try DeepLayer.run(deep) { half in
-                        try LevelsFilter.run(LevelsJob(image: half, settings: job.settings, selection: job.selection, mapping: job.mapping))
-                    }
-                    return try DeepLayer.asset(result, name: "Levels")
-                }
-                let image = try LevelsFilter.run(job)
-                return ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: "Levels")
-            }.value
-            guard document?.id == documentID, levels === edit, !Task.isCancelled,
-                  let index = document?.layers.firstIndex(where: { $0.id == edit.layerID }),
-                  let current = document?.layers[index], displayedAsset(for: current)?.image === edit.original.image,
-                  pixelEditTransformMatches(current, transform: edit.transform) else { return }
-            let edited = try layerByEditingPixels(current, asset: asset, transform: current.transform, mask: current.mask)
-            beginEdit("Levels")
-            document?.layers[index] = edited
-            endEdit()
-        } catch { brushError = error.localizedDescription }
+        guard await flushDockedAdjustment() else { return }
+        if !finishAdjustmentEditing(commit: true) { closeDockedRasterEditor() }
     }
 }

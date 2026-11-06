@@ -23,7 +23,7 @@ struct LevelsSheet: View {
                     ForEach(LevelsChannel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.fixedSize()
                 Spacer()
-                Button("Reset") { edit?.sampleMode = nil; update { $0 = LevelsSettings() } }
+                Button("Reset") { if docked { session.separateDockedAdjustmentUndoStep() }; edit?.sampleMode = nil; update { $0 = LevelsSettings() } }
             }
             VStack(spacing: 0) {
                 histogram.frame(height: docked ? 120 : 150).background(.black.opacity(0.25))
@@ -73,7 +73,7 @@ struct LevelsSheet: View {
                 }.disabled(edit?.histogramReady != true)
             }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-            if session.adjustmentOriginal == nil {
+            if !docked && session.adjustmentOriginal == nil {
                 Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true }, set: {
                     session.updateLevels(settings, preview: $0)
                 })).configuredNativeShortcut("p", modifiers: .option)
@@ -81,13 +81,15 @@ struct LevelsSheet: View {
             Text(histogramDescription)
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelLevels() }.configuredNativeShortcut(.escape)
-                Spacer()
-                if edit?.committing == true { ProgressView().controlSize(.small) }
-                Button("OK") { Task { await session.commitLevels() } }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+            if !docked {
+                Divider()
+                HStack {
+                    Button("Cancel") { session.cancelLevels() }.configuredNativeShortcut(.escape)
+                    Spacer()
+                    if edit?.committing == true { ProgressView().controlSize(.small) }
+                    Button("OK") { Task { await session.commitLevels() } }
+                        .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                }
             }
         }
         .padding(docked ? 12 : 24).frame(width: docked ? nil : 440)

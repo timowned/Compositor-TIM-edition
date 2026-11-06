@@ -199,10 +199,10 @@ struct FilterSheet: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if docked {
-                Button("Reset") { update { $0 = FilterSettings() } }
+                Button("Reset") { session.separateDockedAdjustmentUndoStep(); update { $0 = FilterSettings() } }
             }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-            if session.adjustmentOriginal == nil {
+            if !docked && session.adjustmentOriginal == nil {
                 Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true },
                                                 set: { session.updateFilter(settings, preview: $0) }))
             }
@@ -212,45 +212,47 @@ struct FilterSheet: View {
             if session.adjustmentOriginal == nil && session.selection != nil {
                 Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelFilter() }.configuredNativeShortcut(.escape)
-                // The utility beside the effect: the layer's own channels, unshifted, as layers for Export As › Channel Pack.
-                // Not on an RGB Split adjustment layer, which has no pixels of its own to split.
-                if edit?.kind == .rgbSplit, session.adjustmentOriginal == nil {
-                    Button("Split to Layers") {
-                        session.cancelFilter()
-                        session.splitChannels()
+            if !docked {
+                Divider()
+                HStack {
+                    Button("Cancel") { session.cancelFilter() }.configuredNativeShortcut(.escape)
+                    // The utility beside the effect: the layer's own channels, unshifted, as layers for Export As › Channel Pack.
+                    // Not on an RGB Split adjustment layer, which has no pixels of its own to split.
+                    if edit?.kind == .rgbSplit, session.adjustmentOriginal == nil {
+                        Button("Split to Layers") {
+                            session.cancelFilter()
+                            session.splitChannels()
+                        }
+                        .help("Split the layer's original channels into four grayscale layers, Red, Green, Blue and Alpha, for Export As › Channel Pack. Color under fully transparent pixels can't be recovered")
                     }
-                    .help("Split the layer's original channels into four grayscale layers, Red, Green, Blue and Alpha, for Export As › Channel Pack. Color under fully transparent pixels can't be recovered")
+                    Spacer()
+                    // While the preview is being worked out (Remove Background's mask, Content-Aware Fill) OK waits, so
+                    // the panel says what it is waiting for rather than showing a disabled button and nothing else.
+                    // Only the slow filters say so: a quick preview (Dither, a blur) toggling this at every slider step would
+                    // make the panel flicker as it grows and shrinks.
+                    if edit?.committing == true || (edit?.preparing == true && edit?.kind.isAutomatic == true) {
+                        ProgressView().controlSize(.small)
+                        Text(edit?.committing == true ? "Applying…" : "Working…")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if edit?.kind == .volumetricLight, session.preparingDepth {
+                        // The first time only: the depth model is downloading (about 2.6 MB).
+                        ProgressView().controlSize(.small)
+                        Text("Getting depth…").font(.callout).foregroundStyle(.secondary)
+                    } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasSubject(for: edit.hdrPreviewSource ?? edit.previewSource)
+                                || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
+                        // Only the first preview, which finds the subject: relighting it afterwards is quick.
+                        ProgressView().controlSize(.small)
+                        Text("Finding the subject…").font(.callout).foregroundStyle(.secondary)
+                    }
+                    if edit?.kind == .volumetricLight {
+                        Button("Extract Depth") { Task { await session.extractDepth() } }
+                            .help("Close the filter and add the depth the haze goes by as a new layer: white is near, black is far")
+                            .disabled(volumetricWaiting)
+                    }
+                    Button("OK") { Task { await session.commitFilter() } }
+                        .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                        .disabled(edit?.kind.isAutomatic == true && (edit?.preparing == true || edit?.previewError != nil) || volumetricWaiting)
                 }
-                Spacer()
-                // While the preview is being worked out (Remove Background's mask, Content-Aware Fill) OK waits, so
-                // the panel says what it is waiting for rather than showing a disabled button and nothing else.
-                // Only the slow filters say so: a quick preview (Dither, a blur) toggling this at every slider step would
-                // make the panel flicker as it grows and shrinks.
-                if edit?.committing == true || (edit?.preparing == true && edit?.kind.isAutomatic == true) {
-                    ProgressView().controlSize(.small)
-                    Text(edit?.committing == true ? "Applying…" : "Working…")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else if edit?.kind == .volumetricLight, session.preparingDepth {
-                    // The first time only: the depth model is downloading (about 2.6 MB).
-                    ProgressView().controlSize(.small)
-                    Text("Getting depth…").font(.callout).foregroundStyle(.secondary)
-                } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasSubject(for: edit.hdrPreviewSource ?? edit.previewSource)
-                            || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
-                    // Only the first preview, which finds the subject: relighting it afterwards is quick.
-                    ProgressView().controlSize(.small)
-                    Text("Finding the subject…").font(.callout).foregroundStyle(.secondary)
-                }
-                if edit?.kind == .volumetricLight {
-                    Button("Extract Depth") { Task { await session.extractDepth() } }
-                        .help("Close the filter and add the depth the haze goes by as a new layer: white is near, black is far")
-                        .disabled(volumetricWaiting)
-                }
-                Button("OK") { Task { await session.commitFilter() } }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
-                    .disabled(edit?.kind.isAutomatic == true && (edit?.preparing == true || edit?.previewError != nil) || volumetricWaiting)
             }
         }
         .onPreferenceChange(LabelWidthKey.self) { labelWidth = max(60, $0) }

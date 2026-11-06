@@ -99,34 +99,24 @@ struct HueSaturationTests {
         #expect(near(try await pixel(session, x: 5, y: 5), [255, 0, 0, 255]))
     }
 
-    /// Previews are drawn on the canvas from a downscaled copy; the document is untouched
-    /// until OK, so these read the preview image rather than an export.
-    @Test func previewIsLiveDoesNotTouchTheDocumentAndNeverAccumulates() async throws {
+    @Test func liveChangesPersistAndNeverAccumulate() async throws {
         let session = try makeSession()
         let before = session.document
         let count = session.history.undoCount
         session.beginHueSaturation()
         session.updateHueSaturation(HueSaturationSettings(hue: 120), preview: true)
-        await session.hueSaturationTask?.value
-        let edit = try #require(session.hueSaturation)
-        #expect(near(try previewPixel(edit, x: 5, y: 5), [0, 255, 0, 255]))
-        #expect(session.document == before && session.history.undoCount == count)
-        // Dragging further starts from the original each time, never stacking.
-        session.updateHueSaturation(HueSaturationSettings(hue: 240), preview: true)
-        await session.hueSaturationTask?.value
-        #expect(near(try previewPixel(edit, x: 5, y: 5), [0, 0, 255, 255]))
-        // Preview off drops back to the layer's own pixels.
-        session.updateHueSaturation(HueSaturationSettings(hue: 240), preview: false)
-        #expect(edit.previewImage(for: edit.layerID) == nil)
-        session.cancelHueSaturation()
-        #expect(session.document == before && session.hueSaturation == nil)
-        // OK renders at full size and only then changes the layer.
-        session.beginHueSaturation()
-        session.updateHueSaturation(HueSaturationSettings(hue: 120), preview: true)
-        await session.hueSaturationTask?.value
-        await session.commitHueSaturation()
-        #expect(session.document?.layers.first?.asset?.image.width == before?.layers.first?.asset?.image.width)
+        #expect(await session.flushDockedAdjustment())
         #expect(near(try await pixel(session, x: 5, y: 5), [0, 255, 0, 255]))
+        #expect(session.document != before && session.history.undoCount == count + 1)
+        session.updateHueSaturation(HueSaturationSettings(hue: 240), preview: true)
+        #expect(await session.flushDockedAdjustment())
+        #expect(near(try await pixel(session, x: 5, y: 5), [0, 0, 255, 255]))
+        #expect(session.hueSaturation != nil)
+        #expect(await session.prepareForAdjustmentNavigation())
+        #expect(session.hueSaturation == nil)
+        #expect(near(try await pixel(session, x: 5, y: 5), [0, 0, 255, 255]))
+        session.undo()
+        #expect(session.document == before)
     }
 
     /// A pixel of the live preview image, which may be smaller than the layer.

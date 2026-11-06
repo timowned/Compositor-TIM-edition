@@ -83,13 +83,9 @@ struct AdjustmentsPanel: View {
                         .font(.system(size: 10, weight: .semibold)).frame(width: 16, height: 24)
                 }
                 .buttonStyle(.plain)
+                .toolbarHoverBackground()
                 .accessibilityLabel(collapsed ? "Expand Adjustments" : "Collapse Adjustments")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Adjustments").font(.system(size: 12, weight: .semibold))
-                    if let title = session.dockedAdjustmentTitle {
-                        Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
+                Text("Adjustments").font(.system(size: 12, weight: .semibold))
                 Spacer(minLength: 0)
                 Button { visible = false } label: {
                     Image(systemName: "xmark").font(.system(size: 10)).frame(width: 24, height: 24)

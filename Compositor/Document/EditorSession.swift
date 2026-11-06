@@ -214,6 +214,13 @@ final class EditorSession {
             resumeFileRequests()
         }
     }
+    @ObservationIgnored var dockedAdjustmentHistoryID = UUID()
+    @ObservationIgnored var dockedAdjustmentRenderTask: Task<Void, Never>?
+    @ObservationIgnored var dockedAdjustmentPending: DockedPixelRender?
+    @ObservationIgnored var dockedAdjustmentPixelSource: ImageLayer?
+    @ObservationIgnored var dockedAdjustmentAppliedImage: CGImage?
+    @ObservationIgnored var dockedAdjustmentRenderFailed = false
+    @ObservationIgnored var dockedAdjustmentRenderGeneration = 0
     var dockedAdjustmentRevision = 0
     @ObservationIgnored var adjustmentEditGeneration = 0
     var adjustmentNavigationPending = false
@@ -265,9 +272,13 @@ final class EditorSession {
     private var projectWaiters: [CheckedContinuation<Void, Never>] = []
     private var fileRequestWaiters: [CheckedContinuation<Void, Never>] = []
     var canStartProjectOperation: Bool {
-        _ = showsBusy // Re-evaluate in the UI when a long operation starts or ends.
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && adjustmentEditingID == nil && !showsConversionSheet && dockedAdjustmentTitle == nil
+        _ = showsBusy
+        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting
+            && brushStroke == nil && warpStroke == nil && (levels == nil || dockedAdjustmentTitle != nil)
+            && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil
+            && (adjustmentEditingID == nil || isPersistentAdjustmentEditing) && !showsConversionSheet
     }
+
     func waitForFileRequest() async {
         while !canStartProjectOperation {
             await withCheckedContinuation { fileRequestWaiters.append($0) }
@@ -821,10 +832,14 @@ final class EditorSession {
     }
     var renamingLayerID: UUID? { didSet { resumeFileRequests() } }
     let history = DocumentHistory()
-    var isModified: Bool { history.isModified }
+    var isModified: Bool {
+        _ = brushRevision
+        return history.isModified || dockedAdjustmentRenderTask != nil
+    }
     var canUseHistory: Bool {
+        _ = brushRevision
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
+        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
     }
     var canUndo: Bool { canUseHistory && (history.canUndo || gradientEdit != nil) }
     var canRedo: Bool { canUseHistory && history.canRedo }
@@ -834,12 +849,14 @@ final class EditorSession {
         if gradientEdit != nil { cancelGradient(); return }
         finishOpacityEdit()
         guard canUndo, let snapshot = history.undo() else { return }
+        invalidateAdjustmentEditors()
         restore(snapshot)
     }
 
     func redo() {
         finishOpacityEdit()
         guard canRedo, let snapshot = history.redo() else { return }
+        invalidateAdjustmentEditors()
         restore(snapshot)
     }
 
@@ -861,9 +878,9 @@ final class EditorSession {
         history.begin(name, document: document, selection: activeLayerID, visibilityIsolation: visibilityIsolation)
     }
 
-    func endEdit() {
+    func endEdit(coalescingID: UUID? = nil) {
         if let before = history.endingEditBefore { keepLayerDepths(since: before) }
-        history.end(document: document, selection: activeLayerID, visibilityIsolation: visibilityIsolation)
+        history.end(document: document, selection: activeLayerID, visibilityIsolation: visibilityIsolation, coalescingID: coalescingID)
         gifTimelinesByLayerID = gifTimelinesByLayerID.filter { $0.value.source != nil }
     }
     var activeLayer: ImageLayer? { document?.layers.first { $0.id == activeLayerID } }

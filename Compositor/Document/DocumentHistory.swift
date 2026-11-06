@@ -15,6 +15,8 @@ final class DocumentHistory {
         let name: String
         let before: Snapshot
         let after: Snapshot
+        let coalescingID: UUID?
+        let time: Date
     }
     private var past: [Entry] = []
     private var future: [Entry] = []
@@ -63,7 +65,7 @@ final class DocumentHistory {
     /// The document as it was when the edit now ending began, if this is its outermost `end`.
     var endingEditBefore: CanvasDocument? { depth == 1 ? pending?.document : nil }
 
-    func end(document: CanvasDocument?, selection: UUID?, visibilityIsolation: LayerVisibilityIsolation? = nil) {
+    func end(document: CanvasDocument?, selection: UUID?, visibilityIsolation: LayerVisibilityIsolation? = nil, coalescingID: UUID? = nil) {
         guard depth > 0 else { return }
         depth -= 1
         guard depth == 0, let before = pending else { return }
@@ -78,8 +80,15 @@ final class DocumentHistory {
             future.removeAll()
             return
         }
-        past.append(Entry(name: pendingName, before: before,
-            after: Snapshot(document: document, activeLayerID: selection, revision: revision, visibilityIsolation: visibilityIsolation)))
+        let now = Date()
+        let previous = past.last
+        let joinsPrevious = coalescingID != nil && previous?.coalescingID == coalescingID
+            && previous?.after.revision != savedRevision && future.isEmpty
+            && now.timeIntervalSince(previous!.time) < 0.5
+        if joinsPrevious { past.removeLast() }
+        past.append(Entry(name: pendingName, before: joinsPrevious ? previous!.before : before,
+            after: Snapshot(document: document, activeLayerID: selection, revision: revision, visibilityIsolation: visibilityIsolation),
+            coalescingID: coalescingID, time: now))
         future.removeAll()
         trim(current: document)
     }

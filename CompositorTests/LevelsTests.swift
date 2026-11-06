@@ -35,7 +35,7 @@ struct LevelsTests {
         session.beginLevels()
         var settings = LevelsSettings(); settings.channel = .blue
         session.updateLevels(settings, preview: true)
-        #expect(!session.canEditLayers && !session.canUseHistory && !session.canStartProjectOperation)
+        #expect(!session.canEditLayers && !session.canUseHistory && session.canStartProjectOperation)
         await session.commitLevels()
         #expect(session.document == before && session.history.undoCount == count && session.levels == nil)
     }
@@ -81,7 +81,7 @@ struct LevelsTests {
         let empty = try LevelsFilter.histogram(job(source, selection: SelectionClip(rect: .zero, coverage: nil)))
         #expect(empty.flatMap { $0 }.allSatisfy { $0 == 0 })
     }
-    @Test func selectionPreviewCancelCommitUndoAndPersistence() async throws {
+    @Test func selectionLiveApplicationUndoAndPersistence() async throws {
         let session = try session()
         session.applySelection(CGPath(rect: CGRect(x: 0, y: 0, width: 2, height: 1), transform: nil), mode: .replace, name: "Select")
         let before = session.document, count = session.history.undoCount
@@ -92,14 +92,10 @@ struct LevelsTests {
         var settings = LevelsSettings(); settings.current = LevelRange(outputBlack: 255, outputWhite: 0)
         session.updateLevels(settings, preview: true)
         await edit.previewTask?.value
-        let preview = try bytes(#require(edit.preparedPreview))
+        let preview = try bytes(#require(session.activeLayer?.asset?.image))
         #expect(preview[0] == 255 && preview[8] == 128)
-        #expect(session.document == before)
-        session.updateLevels(settings, preview: false)
-        #expect(edit.previewImage(for: edit.layerID) == nil)
-        session.cancelLevels()
-        #expect(session.document == before && session.history.undoCount == count)
-        session.beginLevels(); session.updateLevels(settings, preview: false)
+        #expect(session.document != before)
+        #expect(session.canUndo && session.canStartProjectOperation)
         await session.commitLevels()
         #expect(session.history.undoCount == count+1 && session.history.undoName == "Levels")
         let committed = try #require(session.activeLayer?.asset?.image)
@@ -113,20 +109,20 @@ struct LevelsTests {
         let result = try await ImageExporter.shared.render(loaded)
         #expect(try bytes(result.image) == preview)
     }
-    @Test func stalePreviewCannotReturnAfterOffOrReopen() async throws {
+    @Test func rapidChangesAndNavigationKeepLatestPixels() async throws {
         let session = try session()
         session.beginLevels()
         var settings = LevelsSettings(); settings.current = LevelRange(gamma: 2)
         session.updateLevels(settings, preview: true)
         let old = try #require(session.levels), task = old.previewTask
-        session.updateLevels(settings, preview: false)
-        await task?.value
-        #expect(old.preparedPreview == nil)
+        settings.current = LevelRange(outputWhite: 0)
         session.updateLevels(settings, preview: true)
-        let second = old.previewTask
-        session.cancelLevels(); session.beginLevels()
-        await second?.value
-        #expect(session.levels !== old && session.levels?.preparedPreview == nil)
+        #expect(await session.prepareForAdjustmentNavigation())
+        await task?.value
+        #expect(session.levels == nil)
+        #expect(try bytes(#require(session.activeLayer?.asset?.image))[8] == 0)
+        session.beginLevels()
+        #expect(session.levels !== old)
         session.cancelLevels()
     }
     @Test func histogramDisplayKeepsDistributionVisibleBesideClippingSpikes() {

@@ -200,14 +200,14 @@ struct ImageAdjustmentTests {
         session.updateFilter(balance, preview: false)
         session.updateFilter(FilterSheet.resetting(\.colorBalance.midCyanRed, in: balance), preview: false)
         #expect(try #require(session.filterEdit).settings.colorBalance == ColorBalanceSettings())
-        #expect(try #require(session.filterEdit).preview == false, "a reset leaves Preview off")
-        session.cancelFilter()
+        #expect(try #require(session.filterEdit).preview, "docked adjustments always apply")
+        await session.commitFilter()
         #expect(try pixels(try #require(session.activeLayer?.asset?.image)) == pixels(base))
     }
 
     /// Gradient Map's colors open the app's color picker: the gradient previews the working color,
     /// Cancel restores it, OK keeps it, and the palette is left alone.
-    @Test func gradientMapColorsUseTheAppColorPicker() throws {
+    @Test func gradientMapColorsUseTheAppColorPicker() async throws {
         let session = EditorSession()
         session.createDocument(width: 8, height: 8)
         let base = try gray(width: 8, height: 8)
@@ -235,7 +235,7 @@ struct ImageAdjustmentTests {
         #expect(session.backgroundColor == background, "the palette is untouched")
 
         session.openGradientMapColorPicker(highlights: true)
-        session.cancelFilter()
+        await session.commitFilter()
         #expect(session.colorPicker == nil && session.filterEdit == nil, "closing the panel closes its picker")
     }
 }

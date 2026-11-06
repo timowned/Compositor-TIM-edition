@@ -6,6 +6,12 @@ enum PendingAdjustmentResolution: CaseIterable {
 }
 
 extension EditorSession {
+    var isPersistentAdjustmentEditing: Bool {
+        guard let id = adjustmentEditingID,
+              let kind = adjustmentOriginal?.kind ?? document?.layers.first(where: { $0.id == id })?.adjustment?.kind else { return false }
+        return kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
+    }
+
     var dockedAdjustmentTitle: String? {
         if let id = adjustmentEditingID,
            let kind = document?.layers.first(where: { $0.id == id })?.adjustment?.kind {
@@ -42,46 +48,23 @@ extension EditorSession {
 
     @discardableResult
     func resolveDockedAdjustment(_ resolution: PendingAdjustmentResolution) async -> Bool {
-        guard dockedAdjustmentTitle != nil else { return true }
+        guard dockedAdjustmentTitle != nil else { return await flushDockedAdjustment() }
         guard resolution != .cancel, !isProjectBusy else { return false }
         let documentID = document?.id
         let previousError = brushError
-        if resolution == .discard {
-            if !finishAdjustmentEditing(commit: false) {
-                if levels != nil { cancelLevels() }
-                else if hueSaturation != nil { cancelHueSaturation() }
-                else { cancelFilter() }
-            }
-        } else {
-            if adjustmentEditingID != nil, adjustmentOriginal == nil {
-                // Sampling has not produced any settings to apply yet.
-                _ = finishAdjustmentEditing(commit: true)
-            } else if levels != nil { await commitLevels() }
-            else if hueSaturation != nil { await commitHueSaturation() }
-            else { await commitFilter() }
-        }
+        guard await flushDockedAdjustment() else { return false }
+        if adjustmentEditingID != nil, adjustmentOriginal == nil {
+            _ = finishAdjustmentEditing(commit: true)
+        } else if levels != nil { await commitLevels() }
+        else if hueSaturation != nil { await commitHueSaturation() }
+        else { await commitFilter() }
+
         return document?.id == documentID && dockedAdjustmentTitle == nil && brushError == previousError
     }
 
     func prepareForAdjustmentNavigation() async -> Bool {
-        guard let title = dockedAdjustmentTitle else { return true }
-        guard !adjustmentResolutionPresented else { return false }
-        adjustmentResolutionPresented = true
-        defer { adjustmentResolutionPresented = false }
-        let documentID = document?.id
-        let generation = adjustmentEditGeneration
-        let revision = dockedAdjustmentRevision
-        let alert = NSAlert()
-        alert.messageText = "Apply changes to \(title)?"
-        alert.informativeText = "Apply the current adjustment, discard its changes, or cancel to keep editing."
-        alert.addButton(withTitle: "Apply")
-        alert.addButton(withTitle: "Discard")
-        alert.addButton(withTitle: "Cancel")
-        let response = if let window = NSApp.keyWindow { await alert.beginSheetModal(for: window) } else { alert.runModal() }
-        guard document?.id == documentID, adjustmentEditGeneration == generation, dockedAdjustmentRevision == revision else { return false }
-        let resolution: PendingAdjustmentResolution = response == .alertFirstButtonReturn ? .apply
-            : response == .alertSecondButtonReturn ? .discard : .cancel
-        return await resolveDockedAdjustment(resolution)
+        guard dockedAdjustmentTitle != nil else { return await flushDockedAdjustment() }
+        return await resolveDockedAdjustment(.apply)
     }
 
     /// Capture the document before any modal or render can suspend this request.
@@ -113,6 +96,14 @@ extension EditorSession {
     /// A replacement project must never inherit a preview or a still-running sampler from its predecessor.
     func invalidateAdjustmentEditors() {
         adjustmentEditGeneration += 1
+        dockedAdjustmentRenderGeneration += 1
+        dockedAdjustmentRenderTask?.cancel()
+        dockedAdjustmentRenderTask = nil
+        dockedAdjustmentPending = nil
+        dockedAdjustmentRenderFailed = false
+        dockedAdjustmentPixelSource = nil
+        dockedAdjustmentAppliedImage = nil
+        dockedAdjustmentHistoryID = UUID()
         _ = finishAdjustmentEditing(commit: false)
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
@@ -188,7 +179,8 @@ extension EditorSession {
                 filterEdit = try FilterEdit(kind: original.kind.filterKind ?? .curves, layer: layer, selection: nil, settings: settings)
             }
             adjustmentOriginal = original
-            beginEdit("Edit \(original.kind.rawValue) Adjustment")
+            dockedAdjustmentHistoryID = UUID()
+            if !isPersistentAdjustmentEditing { beginEdit("Edit \(original.kind.rawValue) Adjustment") }
         } catch {
             guard document?.id == documentID, adjustmentEditGeneration == generation, adjustmentEditingID == id else { return }
             adjustmentEditingID = nil
@@ -240,11 +232,17 @@ extension EditorSession {
     func previewAdjustmentEditing(preview: Bool) -> Bool {
         guard let id = adjustmentEditingID, let original = adjustmentOriginal,
               let value = editedAdjustment else { return false }
-        updateAdjustment(id, value: preview ? value : original)
+        if isPersistentAdjustmentEditing {
+            beginEdit("Edit \(original.kind.rawValue) Adjustment")
+            updateAdjustment(id, value: value)
+            endEdit(coalescingID: dockedAdjustmentHistoryID)
+        } else {
+            updateAdjustment(id, value: preview ? value : original)
+        }
         return true
     }
 
-    /// OK keeps editable settings; Cancel (including the window close button) restores them.
+    /// Docked settings already belong to the project; floating filter editors retain their explicit lifecycle.
     @discardableResult
     func finishAdjustmentEditing(commit: Bool) -> Bool {
         guard let id = adjustmentEditingID else { return false }
@@ -252,7 +250,8 @@ extension EditorSession {
             adjustmentEditingID = nil
             return true
         }
-        updateAdjustment(id, value: commit ? (editedAdjustment ?? original) : original)
+        let persistent = isPersistentAdjustmentEditing
+        if !persistent { updateAdjustment(id, value: commit ? (editedAdjustment ?? original) : original) }
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
@@ -265,11 +264,184 @@ extension EditorSession {
         levels = nil
         hueSaturation = nil
         filterEdit = nil
-        endEdit()
+        if !persistent { endEdit() }
         adjustmentOriginal = nil
         adjustmentEditingID = nil
         canvasFocusRequest += 1
         brushRevision += 1
         return true
+    }
+}
+
+/// A full-quality raster request captures immutable source pixels, never the result of an earlier slider update.
+nonisolated struct DockedPixelRender: @unchecked Sendable {
+    let documentID: UUID
+    let layerID: UUID
+    let name: String
+    let originalImage: CGImage
+    let render: @Sendable () throws -> ImportedImage
+}
+
+extension EditorSession {
+    /// Reset and a captured save form distinct undo boundaries from a nearby slider gesture.
+    func separateDockedAdjustmentUndoStep() { dockedAdjustmentHistoryID = UUID() }
+
+    /// Save, export and navigation wait for the newest slider values without closing the controls.
+    @discardableResult
+    func flushDockedAdjustment() async -> Bool {
+        while let task = dockedAdjustmentRenderTask { await task.value }
+        return !dockedAdjustmentRenderFailed
+    }
+
+    func queueDockedPixels(_ request: DockedPixelRender) {
+        guard let layer = document?.layers.first(where: { $0.id == request.layerID }),
+              document?.id == request.documentID else { return }
+        if dockedAdjustmentPixelSource == nil {
+            dockedAdjustmentPixelSource = layer
+            dockedAdjustmentAppliedImage = request.originalImage
+            dockedAdjustmentHistoryID = UUID()
+        }
+        dockedAdjustmentPending = request
+        dockedAdjustmentRenderFailed = false
+        brushRevision += 1
+        guard dockedAdjustmentRenderTask == nil else { return }
+        let generation = dockedAdjustmentRenderGeneration
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.dockedAdjustmentRenderGeneration == generation {
+                    self.dockedAdjustmentRenderTask = nil
+                    self.levels?.previewTask = nil
+                    self.filterEdit?.previewTask = nil
+                    self.hueSaturationTask = nil
+                    if Task.isCancelled {
+                        self.dockedAdjustmentRenderFailed = true
+                        self.brushError = "The adjustment could not finish rendering."
+                    }
+                    self.brushRevision += 1
+                }
+            }
+            while let request = self.dockedAdjustmentPending {
+                self.dockedAdjustmentPending = nil
+                let result = await Task.detached(priority: .userInitiated) { Result { try request.render() } }.value
+                guard !Task.isCancelled, self.dockedAdjustmentRenderGeneration == generation,
+                      self.document?.id == request.documentID else { return }
+                // A newer request already supersedes this render. Publishing it would briefly save stale settings.
+                if self.dockedAdjustmentPending != nil { continue }
+                do {
+                    let asset = try result.get()
+                    guard let index = self.document?.layers.firstIndex(where: { $0.id == request.layerID }),
+                          let current = self.document?.layers[index],
+                          self.displayedAsset(for: current)?.image === self.dockedAdjustmentAppliedImage,
+                          let source = self.dockedAdjustmentPixelSource,
+                          self.pixelEditTransformMatches(current, transform: source.transform) else {
+                        self.dockedAdjustmentRenderFailed = true
+                        self.brushError = "The adjustment target changed before it could be updated."
+                        continue
+                    }
+                    let edited = try self.layerByEditingPixels(current, asset: asset, transform: current.transform, mask: current.mask)
+                    self.beginEdit(request.name)
+                    self.document?.layers[index] = edited
+                    self.endEdit(coalescingID: self.dockedAdjustmentHistoryID)
+                    if let updated = self.document?.layers[index] {
+                        self.dockedAdjustmentAppliedImage = self.displayedAsset(for: updated)?.image
+                    }
+                    self.brushRevision += 1
+                } catch {
+                    self.dockedAdjustmentRenderFailed = true
+                    self.brushError = error.localizedDescription
+                }
+            }
+        }
+        dockedAdjustmentRenderTask = task
+        levels?.previewTask = task
+        filterEdit?.previewTask = task
+        if hueSaturation != nil { hueSaturationTask = task }
+    }
+
+    func persistDockedLevels(_ edit: LevelsEdit) {
+        guard let documentID = document?.id else { return }
+        let original = edit.original
+        let job = LevelsJob(image: original.image, settings: edit.settings, selection: edit.selection, mapping: edit.mapping)
+        queueDockedPixels(DockedPixelRender(documentID: documentID, layerID: edit.layerID, name: "Levels", originalImage: original.image) {
+            if job.settings.isIdentity { return original }
+            if let deep = try DeepLayer.flattened(original) {
+                let result = try DeepLayer.run(deep) { half in
+                    try LevelsFilter.run(LevelsJob(image: half, settings: job.settings, selection: job.selection, mapping: job.mapping))
+                }
+                return try DeepLayer.asset(result, name: "Levels")
+            }
+            let image = try LevelsFilter.run(job)
+            return ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: "Levels")
+        })
+    }
+
+    func persistDockedHueSaturation(_ edit: HueSaturationEdit) {
+        guard let documentID = document?.id else { return }
+        let original = edit.original
+        let job = HueSaturationJob(image: original.image, settings: edit.settings, selection: edit.selection,
+                                   pixelToDocument: edit.pixelToDocument, thumbnail: true)
+        queueDockedPixels(DockedPixelRender(documentID: documentID, layerID: edit.layerID, name: "Hue/Saturation", originalImage: original.image) {
+            if job.settings.isIdentity { return original }
+            if let deep = try DeepLayer.flattened(original) {
+                var result = try DeepLayer.lookup(deep, cube: HueSaturationFilter.cube(job.settings), dimension: HueSaturationFilter.dimension)
+                if let selection = job.selection {
+                    result = try PixelAdjust.blend(result, over: deep, through: selection, pixelToDocument: job.pixelToDocument,
+                                                   isMask: false, sixteenBit: true)
+                }
+                return try DeepLayer.asset(result, name: original.name)
+            }
+            let result = try HueSaturationFilter.run(job)
+            return ImportedImage(image: result.image, thumbnail: result.thumbnail ?? result.image, name: original.name)
+        })
+    }
+
+    func persistDockedFilter(_ edit: FilterEdit) {
+        guard let documentID = document?.id else { return }
+        let original = edit.original
+        let job = FilterJob(kind: edit.kind, image: original.image, settings: edit.renderSettings(), scale: 1,
+                            selection: edit.selection, mapping: edit.mapping, seed: edit.seed)
+        filterSettings = edit.settings
+        queueDockedPixels(DockedPixelRender(documentID: documentID, layerID: edit.layerID, name: edit.kind.rawValue, originalImage: original.image) {
+            if let deep = try DeepLayer.flattened(original) {
+                var result: CGImage
+                if DeepLayer.isHDR(deep), job.kind == .exposure {
+                    result = try DeepLayer.exposure(deep, job.settings.exposure)
+                } else if let lookup = job.kind.sixteenBitLookup(job.settings) {
+                    result = try DeepLayer.lookup(deep, cube: lookup.cube, dimension: lookup.dimension)
+                } else {
+                    result = try DeepLayer.run(deep, mixesChannels: job.kind.mixesChannels) { half in
+                        var run = job
+                        run.image = half
+                        return try PixelFilter.run(run)
+                    }
+                    return try DeepLayer.asset(result, name: job.kind.rawValue)
+                }
+                if let selection = job.selection {
+                    result = try PixelAdjust.blend(result, over: deep, through: selection, pixelToDocument: job.mapping,
+                                                   isMask: false, sixteenBit: true)
+                }
+                return try DeepLayer.asset(result, name: job.kind.rawValue)
+            }
+            let image = try PixelFilter.run(job)
+            return ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: job.kind.rawValue)
+        })
+    }
+
+    /// Only editor state is cleared: every rendered change already belongs to the project.
+    func closeDockedRasterEditor() {
+        levels?.histogramTask?.cancel()
+        levels = nil
+        hueSaturation = nil
+        filterEdit = nil
+        hueSampleMode = nil
+        hueTargeting = false
+        hueTargetDrag = nil
+        hueSaturationTask = nil
+        hueSaturationPending = nil
+        dockedAdjustmentPixelSource = nil
+        dockedAdjustmentAppliedImage = nil
+        dockedAdjustmentHistoryID = UUID()
+        brushRevision += 1
     }
 }

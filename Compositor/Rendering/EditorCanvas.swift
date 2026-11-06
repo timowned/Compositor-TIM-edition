@@ -2319,15 +2319,9 @@ final class CanvasView: NSView {
             if session.canContentAwareFill { session.beginFilter(.contentAwareFill) }
             return
         }
-        if let edit = session.levels, !session.canvasOnly,
-           UserDefaults.standard.object(forKey: "adjustments.visible") as? Bool != false,
-           !UserDefaults.standard.bool(forKey: "adjustments.collapsed") {
-            if event.keyCode == 53 { session.cancelLevels(); return }
-            if [36, 76].contains(event.keyCode) { Task { await session.commitLevels() }; return }
-            if event.charactersIgnoringModifiers?.lowercased() == "p", event.modifierFlags.contains(.option) {
-                session.updateLevels(edit.settings, preview: !edit.preview); return
-            }
-            if event.keyCode != 49 { super.keyDown(with: event); return }
+        if session.levels != nil, event.keyCode != 49 {
+            super.keyDown(with: event)
+            return
         }
         if session.brushStroke != nil || session.warpStroke != nil {
             if event.keyCode == 53 && !session.isProjectBusy { session.cancelBrush(); synchronizeDisplay() }
