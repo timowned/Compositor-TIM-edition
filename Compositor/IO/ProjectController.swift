@@ -8,6 +8,7 @@ final class ProjectController {
     weak var window: NSWindow?
     weak var workspace: ProjectWorkspace?
     private var saveGeneration = 0
+    var autosave = ProjectAutosave.shared
     /// Keeps the document in step with its package when something else writes it. See ProjectController+ExternalChanges.
     let externalChanges = ExternalChangeState()
     var canStart: Bool {
@@ -323,7 +324,7 @@ final class ProjectController {
     }
 
     /// Writes a captured document in the background. Only that captured version counts as saved.
-    private func write(_ snapshot: ProjectSnapshot, to destination: URL, revision: UUID) async -> Bool {
+    private func write(_ snapshot: ProjectSnapshot, to destination: URL, revision: UUID, reportError: Bool = true) async -> Bool {
         let task = Task { @MainActor [self] () -> Bool in
             let scoped = destination.startAccessingSecurityScopedResource()
             defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
@@ -341,7 +342,7 @@ final class ProjectController {
                 watchProject(at: destination)
                 return true
             } catch {
-                await showError("Couldn’t save the project", error: error)
+                if reportError { await showError("Couldn’t save the project", error: error) }
                 return false
             }
         }
@@ -423,9 +424,62 @@ final class ProjectController {
     }
 
     func confirmQuit() async -> Bool {
+        await finishWriting()
         guard await begin() else { return false }
         defer { session.isProjectBusy = false }
+        if autosave.enabled { return await autosaveBeforeClosing() }
         return await confirmReplacement()
+    }
+
+    /// The closing transaction holds editing until the captured revision is safely on disk.
+    private func autosaveBeforeClosing() async -> Bool {
+        guard session.document != nil, session.isModified else { return true }
+        session.separateDockedAdjustmentUndoStep()
+        guard let snapshot = session.projectSnapshot() else { return false }
+        let revision = session.history.currentRevision
+        if let url = session.projectURL {
+            let root = autosave.restoredDirectory()
+            let scoped = root?.startAccessingSecurityScopedResource() == true
+            defer { if scoped { root?.stopAccessingSecurityScopedResource() } }
+            if await write(snapshot, to: url, revision: revision, reportError: false) { return true }
+        } else if let root = await autosave.directory(window: window) {
+            let scoped = root.startAccessingSecurityScopedResource()
+            defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+            do {
+                let folder = root.lastPathComponent == "Compositor" ? root : root.appendingPathComponent("Compositor", isDirectory: true)
+                let name = workspace?.tabs.first(where: { $0.controller === self })?.defaultName ?? "Untitled"
+                let url = try autosave.reserve(in: folder, name: name)
+                defer { autosave.releaseReservation(url) }
+                if await write(snapshot, to: url, revision: revision, reportError: false) { return true }
+            } catch { /* A failed grant or write falls through to container recovery. */ }
+        }
+        do {
+            let name = session.projectURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
+            let url = try autosave.reserve(in: autosave.recoveryDirectory, name: name)
+            defer { autosave.releaseReservation(url) }
+            guard await write(snapshot, to: url, revision: revision, reportError: false) else {
+                await autosaveError(CocoaError(.fileWriteUnknown))
+                return false
+            }
+            if let notify = autosave.notifyRecovery { await notify(url) }
+            else {
+                let alert = NSAlert()
+                alert.messageText = "Saved a recovery copy"
+                alert.informativeText = "The original location was unavailable. Your complete project is saved at \(url.path). You can reopen it from File → Open Recent and use Save As to move it."
+                alert.addButton(withTitle: "Continue")
+                alert.addButton(withTitle: "Show in Finder")
+                if await show(alert) == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            return true
+        } catch {
+            await autosaveError(error)
+            return false
+        }
+    }
+
+    private func autosaveError(_ error: Error) async {
+        if let notify = autosave.notifyFailure { await notify(error) }
+        else { await showError("Autosave failed. Your project is still open. Use Save As to choose another location.", error: error) }
     }
 
     private func confirmReplacement() async -> Bool {

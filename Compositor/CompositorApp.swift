@@ -5,6 +5,7 @@ import Sparkle
 @main
 struct CompositorApp: App {
     @NSApplicationDelegateAdaptor(CompositorApplicationDelegate.self) private var applicationDelegate
+    @AppStorage("autosaveOnExit") private var autosaveOnExit = true
     @AppStorage("navigator.visible") private var showsNavigator = false
     @AppStorage("adjustments.visible") private var showsAdjustments = true
     private var session: EditorSession { applicationDelegate.session }
@@ -35,6 +36,12 @@ struct CompositorApp: App {
             // The project's name is already on its tab, so the toolbar doesn't repeat it as a window title.
             .windowToolbarStyle(.unifiedCompact(showsTitle: false))
             .commands {
+                CommandGroup(after: .appSettings) {
+                    Toggle("Autosave on Exit", isOn: $autosaveOnExit)
+                    Button("Autosave Folder…") {
+                        Task { _ = await ProjectAutosave.shared.directory(window: NSApp.keyWindow, forcePicker: true) }
+                    }
+                }
                 CommandGroup(replacing: .undoRedo) {
                     // Dialog text fields keep native text undo; document history
                     // is unavailable while an import or modal edit is active.
