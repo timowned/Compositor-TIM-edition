@@ -969,6 +969,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     private var thumbnailHeight: NSLayoutConstraint!
     private var maskThumbnailWidth: NSLayoutConstraint!
     private var maskThumbnailHeight: NSLayoutConstraint!
+    private let clippingIndicator = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let dimensions = NSTextField(labelWithString: "")
     private var layerID: UUID?
@@ -1028,6 +1029,10 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         disabledMaskMark.textColor = .systemRed
         disabledMaskMark.isHidden = true
         depthTag.isHidden = true
+        clippingIndicator.image = NSImage(systemSymbolName: "arrow.turn.down.right", accessibilityDescription: "Clipping mask")
+        clippingIndicator.contentTintColor = .secondaryLabelColor
+        clippingIndicator.imageScaling = .scaleProportionallyDown
+        clippingIndicator.isHidden = true
         nameLabel.lineBreakMode = .byTruncatingTail
         // One line, whatever the name holds: a text layer named after a paragraph would otherwise grow the row.
         nameLabel.usesSingleLineMode = true
@@ -1036,7 +1041,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         nameLabel.wantsLayer = true
         dimensions.font = .systemFont(ofSize: 10)
         dimensions.textColor = .secondaryLabelColor
-        for view in [eye, disclosure, thumbnail, linkButton, maskThumbnail, disabledMaskMark, depthTag, nameLabel, dimensions] {
+        for view in [eye, clippingIndicator, disclosure, thumbnail, linkButton, maskThumbnail, disabledMaskMark, depthTag, nameLabel, dimensions] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -1062,6 +1067,10 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             eye.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
             eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 32),
+            clippingIndicator.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 3),
+            clippingIndicator.centerYAnchor.constraint(equalTo: eye.centerYAnchor),
+            clippingIndicator.widthAnchor.constraint(equalToConstant: 16),
+            clippingIndicator.heightAnchor.constraint(equalToConstant: 16),
             indentation,
             disclosure.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
             disclosure.widthAnchor.constraint(equalToConstant: 16), disclosure.heightAnchor.constraint(equalToConstant: 24),
@@ -1191,7 +1200,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         layerName = layer.name
         // A reused cell must not carry another row's half-finished rename.
         if renaming, layerID != layer.id { restoreLabel() }
-        if !renaming { nameLabel.stringValue = (layer.maskSourceID == nil ? "" : "↳ ") + layer.name }
+        if !renaming { nameLabel.stringValue = layer.name }
         dimensions.stringValue = layer.liveText != nil ? "Text · Double-click to edit" : layer.adjustment != nil ? "Adjustment · Double-click to edit" : layer.isGroup ? "Folder" : layer.sizeLabel
         depthTag.text = layer.depthLabel ?? ""
         depthTag.toolTip = layer.gifAnimation != nil ? "Animated GIF: select it to show its frames under the canvas"
@@ -1199,6 +1208,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             : "16-bit layer: keeps 16 bits a channel"
         depthTag.isHidden = layer.depthLabel == nil || layer.maskSourceID != nil
         depthTagFits.isActive = !depthTag.isHidden
+        clippingIndicator.isHidden = layer.maskSourceID == nil
         if let source = layer.maskSourceID {
             let sourceName = session.document?.layers.first(where: { $0.id == source })?.name ?? "Missing source"
             dimensions.stringValue = "Clipped to \(sourceName)"
@@ -1280,7 +1290,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         // Show whatever name the layer ended up with, marked as the row shows it.
         if let layer = session.document?.layers.first(where: { $0.id == layerID }) {
             layerName = layer.name
-            nameLabel.stringValue = (layer.maskSourceID == nil ? "" : "↳ ") + layer.name
+            nameLabel.stringValue = layer.name
         }
         // Hand focus back to the list, so tool shortcuts and the arrow keys work straight away.
         var ancestor = superview
