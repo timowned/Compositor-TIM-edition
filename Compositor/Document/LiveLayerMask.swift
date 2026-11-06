@@ -72,27 +72,50 @@ extension EditorSession {
 }
 
 nonisolated enum LiveMaskBaker {
+    /// Bakes the target's Smart Filters and live dependency into pixels. Callers remove its live link and
+    /// Smart Filter stack; its own raster mask, opacity, blend mode and effects remain layer metadata.
     static func bake(_ snapshot: ProjectSnapshot, target: UUID) throws -> ImportedImage? {
         guard let record = snapshot.manifest.layers.first(where: { $0.id == target }), let original = snapshot.images[target] else { return nil }
         let w = original.image.width, h = original.image.height
-        let context = try BrushRaster.context(width: w, height: h, mask: false)
+        let native = try DeepLayer.flattened(original)
+        let context = try native == nil ? BrushRaster.context(width: w, height: h, mask: false)
+            : DeepLayer.context(width: w, height: h, hdr: native.map(DeepLayer.isHDR) ?? false)
         let inverse = BrushRaster.pixelToDocument(record.transform, width: w, height: h).inverted()
         let records = Dictionary(uniqueKeysWithValues: snapshot.manifest.layers.map { ($0.id, $0) })
+        var filterError: (any Error)?
         let live = LiveMaskRenderer(bounds: CGRect(x: 0, y: 0, width: w, height: h), source: { records[$0]?.maskSourceID }) { id, ctx in
-            guard let layer = records[id], let image = snapshot.images[id]?.image else { return }
+            guard let layer = records[id], let asset = snapshot.images[id] else { return }
+            let image: CGImage
+            do {
+                let source = id == target ? native ?? asset.image : try DeepLayer.flattened(asset) ?? asset.image
+                image = try SmartFilterRenderer.render(image: source, filters: layer.smartFilters ?? [])
+            } catch { filterError = error; return }
             if id == target {
-                // Bake only the live dependency into pixels; retain the target's raster mask and appearance.
+                // Filters precede clipping. Callers clear the target's now-baked stack while retaining its
+                // raster mask and appearance settings, which are still applied by the normal layer renderer.
                 LayerRenderer.draw(image, transform: LayerTransform(origin: .zero, size: CGSize(width: w, height: h)), center: CGPoint(x: CGFloat(w)/2, y: CGFloat(h)/2), in: ctx)
             } else {
                 ctx.saveGState(); ctx.concatenate(inverse)
-                LayerRenderer.draw(image, transform: layer.transform, center: layer.transform.center,
-                    opacity: layer.effectiveOpacity(in: records),
-                    mask: snapshot.mask(for: layer).flatMap { $0.clipImage(placement: $0.placement, over: layer.transform, width: image.width, height: image.height) }, in: ctx)
+                let mask = snapshot.mask(for: layer).flatMap {
+                    $0.clipImage(placement: $0.placement, over: layer.transform, width: image.width, height: image.height)
+                }
+                if let effects = LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects) {
+                    let grown = LayerEffectsRenderer.placed(layer.transform, image: effects.image, inset: effects.inset)
+                    LayerRenderer.draw(effects.image, transform: grown, center: grown.center,
+                        opacity: layer.effectiveOpacity(in: records), in: ctx)
+                } else {
+                    LayerRenderer.draw(image, transform: layer.transform, center: layer.transform.center,
+                        opacity: layer.effectiveOpacity(in: records), mask: mask, in: ctx)
+                }
                 ctx.restoreGState()
             }
         }
+        live.sixteenBit = native != nil
+        live.hdr = native.map(DeepLayer.isHDR) ?? false
         live.draw(target, in: context)
+        if let filterError { throw filterError }
         guard let image = context.makeImage() else { throw ExportError.render }
+        if native != nil { return try DeepLayer.asset(image, name: original.name) }
         return ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: original.name)
     }
 }
@@ -143,6 +166,7 @@ extension EditorSession {
                         document?.layers[i].gifAnimation = nil
                     }
                     document?.layers[i].asset = asset
+                    document?.layers[i].smartFilters = []
                 }
             }
         }
@@ -177,7 +201,12 @@ extension EditorSession {
         let live = LiveMaskRenderer(bounds: context.boundingBoxOfClipPath, source: { records[$0]?.maskSourceID }) { id, ctx in
             guard let layer = records[id] else { return }
             let displayed = self.displayedLayer(for: layer)
-            guard let image = displayed.asset?.image else { return }
+            guard let asset = displayed.asset else { return }
+            let image: CGImage
+            do {
+                image = (sixteenBit || layer.smartFilters.contains(where: \.enabled))
+                    ? try DeepLayer.flattened(asset) ?? asset.image : asset.image
+            } catch { self.brushError = error.localizedDescription; return }
             let opacity = layer.effectiveOpacity(in: records)
             let transform = self.displayedTransform(for: layer)
             let mask = displayed.mask?.clipImage(placement: self.displayedMaskPlacement(for: layer), over: transform, width: image.width, height: image.height)

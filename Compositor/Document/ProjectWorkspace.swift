@@ -345,6 +345,8 @@ final class ProjectWorkspace {
                 if copied[i].adjustment != nil { copied[i].maskSourceID = nil; continue }
                 let layerID = copied[i].id
                 copied[i].asset = try await Task.detached(priority: .userInitiated) { try LiveMaskBaker.bake(snapshot, target: layerID) }.value
+                // The baker evaluates the target stack before clipping; the copy keeps that flattened result.
+                copied[i].smartFilters = []
                 if copied[i].gifAnimation != nil {
                     // An omitted live-mask source is baked into the displayed frame; keep that raster result
                     // and its current mask, rather than replacing it with an unclipped frame during playback.
@@ -381,7 +383,7 @@ final class ProjectWorkspace {
                 return ImageLayer(id: mapping[layer.id]!, asset: layer.asset, name: layer.name, isVisible: layer.isVisible,
                     transform: transform, parentID: layer.parentID.flatMap { mapping[$0] }, isGroup: layer.isGroup,
                     opacity: layer.opacity, blendMode: layer.blendMode, mask: mask, maskSourceID: layer.maskSourceID.flatMap { mapping[$0] }, adjustment: layer.adjustment, shape: layer.shape, effects: layer.effects, text: layer.text,
-                    gifAnimation: layer.gifAnimation)
+                    gifAnimation: layer.gifAnimation, smartFilters: layer.smartFilters.map { $0.copy() })
             }
             target.session.isProjectBusy = false
             target.session.beginEdit("Copy Layers from Project")

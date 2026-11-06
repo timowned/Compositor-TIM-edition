@@ -87,6 +87,8 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     var colorBalanceSettings: ColorBalanceSettings?
     // Optional so projects created before blur adjustments continue to decode unchanged.
     var blurRadius: Double?
+    /// Version 22: keep the original alpha while Gaussian Blur softens colors. Missing means false.
+    var blurPreserveTransparency: Bool?
     var motionAngle: Double?
     var motionDistance: Double?
     var noiseAmount: Double?
@@ -223,6 +225,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         case .gaussianBlur, .motionBlur, .addNoise:
             var settings = FilterSettings()
             settings.radius = gaussianRadius
+            settings.preserveTransparency = blurPreserveTransparency ?? false
             settings.angle = resolvedMotionAngle
             settings.distance = resolvedMotionDistance
             settings.amount = resolvedNoiseAmount

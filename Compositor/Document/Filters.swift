@@ -650,7 +650,7 @@ final class FilterEdit {
     /// `growingTo`: a document area the layer's grid should cover (Content-Aware Fill's selection on the canvas).
     /// A blur grows the grid by its own reach instead, and again if its amount is raised.
     init(kind: FilterKind, layer: ImageLayer, selection: SelectionClip?, settings: FilterSettings, growingTo area: CGRect? = nil,
-         canvas: CGSize? = nil) throws {
+         canvas: CGSize? = nil, growsForBlur: Bool = true) throws {
         guard let asset = layer.asset else { throw ProjectError.invalid }
         self.kind = kind
         self.settings = settings.normalized
@@ -674,7 +674,7 @@ final class FilterEdit {
             let toPixels = BrushRaster.pixelToDocument(layer.transform, width: asset.image.width, height: asset.image.height).inverted()
             try grow(to: area.applying(toPixels).integral)
         }
-        try growForBlur()
+        if growsForBlur { try growForBlur() }
     }
 
     /// The room a blur needs around the layer: about three standard deviations, or half a streak.
@@ -961,6 +961,7 @@ extension EditorSession {
         if edit.waitsForDepth, settings.normalized == edit.settings, preview == edit.preview { return }
         edit.settings = settings.normalized
         edit.preview = preview
+        if previewSmartFilter(edit.settings, preview: preview) { return }
         // A bigger blur needs more room around the layer than it was given.
         if FilterEdit.blurMargin(edit.kind, edit.settings) > edit.grownMargin {
             do { try edit.growForBlur() }
@@ -1039,6 +1040,7 @@ extension EditorSession {
     }
 
     func cancelFilter() {
+        if finishSmartFilter(commit: false) { return }
         if dockedAdjustmentTitle != nil {
             if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
             if dockedAdjustmentRenderTask == nil {
@@ -1065,6 +1067,7 @@ extension EditorSession {
     }
 
     func commitFilter() async {
+        if finishSmartFilter(commit: true) { return }
         if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
         if dockedAdjustmentTitle != nil {
             guard await flushDockedAdjustment() else { return }

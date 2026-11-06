@@ -5,7 +5,7 @@ struct ImageLayer: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.name == rhs.name && lhs.isVisible == rhs.isVisible && lhs.transform == rhs.transform
             && lhs.asset?.image === rhs.asset?.image && lhs.parentID == rhs.parentID && lhs.isGroup == rhs.isGroup && lhs.opacity == rhs.opacity && lhs.blendMode == rhs.blendMode && lhs.mask == rhs.mask && lhs.maskSourceID == rhs.maskSourceID && lhs.adjustment == rhs.adjustment && lhs.shape == rhs.shape && lhs.text == rhs.text && lhs.effects == rhs.effects
-            && lhs.gifAnimation == rhs.gifAnimation
+            && lhs.gifAnimation == rhs.gifAnimation && lhs.smartFilters == rhs.smartFilters
     }
     let id: UUID
     var asset: ImportedImage?
@@ -21,6 +21,7 @@ struct ImageLayer: Identifiable, Equatable {
     var mask: LayerMask?
     /// Masks scoped to frames in an imported GIF. The frames remain part of this one layer.
     var gifAnimation: GIFAnimation? = nil
+    var smartFilters: [SmartFilter] = []
     var adjustment: LayerAdjustment?
     /// Set on layers the Shape tool made; see `liveShape`.
     var shape: LayerShape?
@@ -43,7 +44,7 @@ struct ImageLayer: Identifiable, Equatable {
         self.name = name
     }
 
-    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil) {
+    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil, smartFilters: [SmartFilter] = []) {
         self.id = id
         self.asset = asset
         self.name = name
@@ -55,6 +56,7 @@ struct ImageLayer: Identifiable, Equatable {
         self.blendMode = blendMode
         self.mask = mask
         self.gifAnimation = gifAnimation
+        self.smartFilters = smartFilters
         self.maskSourceID = maskSourceID
         self.adjustment = adjustment
         self.shape = shape
@@ -179,9 +181,9 @@ final class EditorSession {
     }
 
     func displayedLayer(for layer: ImageLayer) -> ImageLayer {
-        guard gifTimeline(for: layer) != nil, let asset = displayedAsset(for: layer) else { return layer }
         var displayed = layer
-        displayed.asset = asset
+        if let asset = displayedAsset(for: layer) { displayed.asset = smartFilteredAsset(for: layer, source: asset) }
+        displayed.smartFilters = []
         return displayed
     }
 
@@ -273,7 +275,7 @@ final class EditorSession {
     private var fileRequestWaiters: [CheckedContinuation<Void, Never>] = []
     var canStartProjectOperation: Bool {
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting
+        return smartFilterEditing == nil && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting
             && brushStroke == nil && warpStroke == nil && (levels == nil || dockedAdjustmentTitle != nil)
             && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil
             && (adjustmentEditingID == nil || isPersistentAdjustmentEditing) && !showsConversionSheet
@@ -412,6 +414,10 @@ final class EditorSession {
             resumeFileRequests()
         }
     }
+    var collapsedSmartFilterLayerIDs: Set<UUID> = []
+    var smartFilterEditing: SmartFilterEditing?
+    var selectedSmartFilter: SmartFilterSelection?
+    @ObservationIgnored var smartFilterAssetCache: [UUID: SmartFilterAssetCacheEntry] = [:]
     var filterSettings = FilterSettings()
     /// What Filter › Last Filter runs again.
     var lastFilter: FilterKind?
@@ -556,6 +562,8 @@ final class EditorSession {
         return LayerTransform(origin: CGPoint(x: minX, y: minY), size: CGSize(width: max(1, maxX - minX), height: max(1, maxY - minY)))
     }
     func selectLayer(_ id: UUID?) {
+        guard smartFilterEditing == nil else { return }
+        selectedSmartFilter = nil
         if dockedAdjustmentTitle != nil, id != activeLayerID {
             requestAdjustmentNavigation { [weak self] in self?.selectLayer(id) }
             return
@@ -826,7 +834,7 @@ final class EditorSession {
     }
     var activeLayerID: UUID? {
         didSet {
-            if activeLayerID != oldValue { isMaskSelected = false }
+            if activeLayerID != oldValue { isMaskSelected = false; selectedSmartFilter = nil }
             selectedLayerIDs = activeLayerID.map { [$0] } ?? []
         }
     }
@@ -839,7 +847,7 @@ final class EditorSession {
     var canUseHistory: Bool {
         _ = brushRevision
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
+        return smartFilterEditing == nil && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
     }
     var canUndo: Bool { canUseHistory && (history.canUndo || gradientEdit != nil) }
     var canRedo: Bool { canUseHistory && history.canRedo }

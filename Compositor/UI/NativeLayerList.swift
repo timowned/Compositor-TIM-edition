@@ -25,7 +25,7 @@ struct NativeLayerList: NSViewRepresentable {
         table.target = context.coordinator
         table.doubleAction = #selector(Coordinator.renameClickedLayer(_:))
         table.action = #selector(Coordinator.clickedLayer(_:))
-        table.registerForDraggedTypes([Coordinator.layerType, Coordinator.maskType, Coordinator.effectType])
+        table.registerForDraggedTypes([Coordinator.layerType, Coordinator.maskType, Coordinator.effectType, Coordinator.smartFilterType])
         table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
         table.setAccessibilityIdentifier("layersList")
@@ -42,6 +42,7 @@ struct NativeLayerList: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
+        static let smartFilterType = NSPasteboard.PasteboardType("com.compositor.smart-filter")
         static let layerType = NSPasteboard.PasteboardType("com.compositor.layer-row")
         /// An Option-drag from a mask thumbnail: the id of the layer whose mask is being copied.
         static let effectType = NSPasteboard.PasteboardType("com.compositor.layer-effect")
@@ -50,6 +51,7 @@ struct NativeLayerList: NSViewRepresentable {
         var rows: [ImageLayer] = []
         private var rowDetails: [UUID: LayerHierarchy.Entry] = [:]
         private var oldCollapsed: Set<UUID> = []
+        private var oldCollapsedSmartFilters: Set<UUID> = []
         private var editingEnabled = false
         private var synchronizing = false
         private var activeLayerID: UUID?
@@ -64,6 +66,9 @@ struct NativeLayerList: NSViewRepresentable {
             let next = entries.compactMap { byID[$0.layer.id] }
             let previousDetails = rowDetails
             rowDetails = Dictionary(uniqueKeysWithValues: entries.map { ($0.layer.id, $0) })
+            let smartExpansionChanged = oldCollapsedSmartFilters != session.collapsedSmartFilterLayerIDs
+            let previousCollapsedSmartFilters = oldCollapsedSmartFilters
+            oldCollapsedSmartFilters = session.collapsedSmartFilterLayerIDs
             let expansionChanged = oldCollapsed != session.collapsedGroupIDs
             oldCollapsed = session.collapsedGroupIDs
             let enabled = session.layersLookEditable
@@ -79,9 +84,11 @@ struct NativeLayerList: NSViewRepresentable {
                 // Selection never reloads cells or recreates thumbnails. A depth change can keep the very same picture
                 // (Convert to 16-Bit on an 8-bit layer), so its tag is compared too.
                 let changed = IndexSet(next.indices.filter {
-                    editableChanged || expansionChanged || (old[$0].name != next[$0].name || old[$0].isVisible != next[$0].isVisible || old[$0].size != next[$0].size || old[$0].parentID != next[$0].parentID || old[$0].isGroup != next[$0].isGroup || old[$0].asset?.image !== next[$0].asset?.image || old[$0].depthLabel != next[$0].depthLabel || (old[$0].liveText != nil) != (next[$0].liveText != nil) || old[$0].effects != next[$0].effects || old[$0].mask != next[$0].mask || old[$0].maskSourceID != next[$0].maskSourceID) || previousDetails[next[$0].id]?.depth != rowDetails[next[$0].id]?.depth || previousDetails[next[$0].id]?.visible != rowDetails[next[$0].id]?.visible
+                    editableChanged || expansionChanged || smartExpansionChanged || (old[$0].name != next[$0].name || old[$0].isVisible != next[$0].isVisible || old[$0].size != next[$0].size || old[$0].parentID != next[$0].parentID || old[$0].isGroup != next[$0].isGroup || old[$0].asset?.image !== next[$0].asset?.image || old[$0].depthLabel != next[$0].depthLabel || (old[$0].liveText != nil) != (next[$0].liveText != nil) || old[$0].effects != next[$0].effects || old[$0].smartFilters != next[$0].smartFilters || old[$0].mask != next[$0].mask || old[$0].maskSourceID != next[$0].maskSourceID) || previousDetails[next[$0].id]?.depth != rowDetails[next[$0].id]?.depth || previousDetails[next[$0].id]?.visible != rowDetails[next[$0].id]?.visible
                 })
-                let resized = IndexSet(next.indices.filter { (old[$0].effects?.kinds.count ?? 0) != (next[$0].effects?.kinds.count ?? 0) })
+                let resized = IndexSet(next.indices.filter {
+                    Self.rowHeight(for: old[$0], collapsed: previousCollapsedSmartFilters) != Self.rowHeight(for: next[$0], collapsed: session.collapsedSmartFilterLayerIDs)
+                })
                 // Adding or removing an effect only changes how tall a row is. Left to AppKit that is animated, and
                 // the row appears to be taken away and put back; here it simply becomes its new height.
                 NSAnimationContext.beginGrouping()
@@ -90,7 +97,7 @@ struct NativeLayerList: NSViewRepresentable {
                 if !changed.isEmpty { table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0)) }
                 NSAnimationContext.endGrouping()
             }
-            let indices = IndexSet(next.indices.filter { session.selectedEffect == nil && session.selectedLayerIDs.contains(next[$0].id) })
+            let indices = IndexSet(next.indices.filter { session.selectedEffect == nil && session.selectedSmartFilter == nil && session.selectedLayerIDs.contains(next[$0].id) })
             if table.selectedRowIndexes != indices { table.selectRowIndexes(indices, byExtendingSelection: false) }
             // Reveal a newly selected layer, without undoing a manual scroll on later display updates.
             if selectionChanged, let id = activeLayerID, let row = next.firstIndex(where: { $0.id == id }) {
@@ -217,6 +224,19 @@ struct NativeLayerList: NSViewRepresentable {
             addMaskItem.isEnabled = session.canEditMask && session.activeLayer?.mask == nil
             menu.addItem(addMaskItem)
 
+            let smartItem = NSMenuItem(title: "Add Smart Filter", action: nil, keyEquivalent: "")
+            let smartMenu = NSMenu(title: "Add Smart Filter")
+            for kind in SmartFilter.supportedKinds {
+                let item = NSMenuItem(title: kind.rawValue + "…", action: #selector(addSmartFilterAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = kind.rawValue
+                item.isEnabled = session.canAddSmartFilter(kind)
+                smartMenu.addItem(item)
+            }
+            smartItem.submenu = smartMenu
+            smartItem.isEnabled = SmartFilter.supportedKinds.contains { session.canAddSmartFilter($0) }
+            menu.addItem(smartItem)
+
             // 9. Enable Mask / Disable Mask
             let toggleMaskTitle = session.activeLayer?.mask?.isEnabled == false ? "Enable Mask" : "Disable Mask"
             let toggleMaskItem = NSMenuItem(title: toggleMaskTitle, action: #selector(toggleMaskAction), keyEquivalent: "")
@@ -259,6 +279,9 @@ struct NativeLayerList: NSViewRepresentable {
 
         func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
             switch menuItem.action {
+            case #selector(addSmartFilterAction(_:)):
+                guard let value = menuItem.representedObject as? String, let kind = AdjustmentKind(rawValue: value) else { return false }
+                return session.canAddSmartFilter(kind)
             case #selector(duplicateLayerAction):
                 return session.canEditLayers && session.activeLayer != nil
             case #selector(renameLayerAction):
@@ -297,6 +320,11 @@ struct NativeLayerList: NSViewRepresentable {
                 }
                 return true
             }
+        }
+
+        @objc func addSmartFilterAction(_ sender: NSMenuItem) {
+            guard let value = sender.representedObject as? String, let kind = AdjustmentKind(rawValue: value) else { return }
+            session.addSmartFilter(kind)
         }
 
         @objc func exportLayersAction(_ sender: Any?) {
@@ -378,8 +406,12 @@ struct NativeLayerList: NSViewRepresentable {
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+        static func rowHeight(for layer: ImageLayer, collapsed: Set<UUID>) -> CGFloat {
+            let smartRows = layer.smartFilters.isEmpty ? 0 : 1 + (collapsed.contains(layer.id) ? 0 : layer.smartFilters.count)
+            return 52 + CGFloat((layer.effects?.kinds.count ?? 0) + smartRows) * 24
+        }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            52 + CGFloat(rows[row].effects?.kinds.count ?? 0) * 24
+            Self.rowHeight(for: rows[row], collapsed: session.collapsedSmartFilterLayerIDs)
         }
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let identifier = NSUserInterfaceItemIdentifier("layerCell")
@@ -436,6 +468,13 @@ struct NativeLayerList: NSViewRepresentable {
         }
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
                        proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            clearSmartFilterDropIndicators(tableView)
+            if let source = info.draggingSource as? LayerSmartFilterRow {
+                guard let target = smartFilterDrop(info, in: tableView, source: source) else { return [] }
+                tableView.setDropRow(-1, dropOperation: .on)
+                (tableView.view(atColumn: 0, row: target.row, makeIfNecessary: false) as? LayerCell)?.showSmartFilterDrop(at: target.insertion)
+                return .move
+            }
             if let source = info.draggingSource as? LayerEffectRow {
                 let target = tableView.row(at: tableView.convert(info.draggingLocation, from: nil))
                 guard source.session === session, rows.indices.contains(target),
@@ -464,6 +503,14 @@ struct NativeLayerList: NSViewRepresentable {
         }
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
                        row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+            clearSmartFilterDropIndicators(tableView)
+            if let source = info.draggingSource as? LayerSmartFilterRow {
+                guard let target = smartFilterDrop(info, in: tableView, source: source),
+                      let from = rows[target.row].smartFilters.firstIndex(where: { $0.id == source.filterID }) else { return false }
+                let destination = target.insertion > from ? target.insertion - 1 : target.insertion
+                session.moveSmartFilter(layerID: source.layerID, filterID: source.filterID, to: destination)
+                return true
+            }
             if let source = info.draggingSource as? LayerEffectRow {
                 guard source.session === session, rows.indices.contains(row),
                       session.canCopyEffect(source.kind, from: source.layerID, to: rows[row].id) else { return false }
@@ -482,6 +529,25 @@ struct NativeLayerList: NSViewRepresentable {
             let intoFolder = dropOperation == .on && rows.indices.contains(row) && rows[row].isGroup
             return place(ids, at: row, intoFolder: intoFolder, copying: copying)
         }
+        func clearSmartFilterDropIndicators(_ table: NSTableView) {
+            for row in rows.indices {
+                (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? LayerCell)?.showSmartFilterDrop(at: nil)
+            }
+        }
+        private func smartFilterDrop(_ info: NSDraggingInfo, in table: NSTableView, source: LayerSmartFilterRow) -> (row: Int, insertion: Int)? {
+            let point = table.convert(info.draggingLocation, from: nil)
+            let row = table.row(at: point)
+            guard source.session === session, session.canEditLayers, rows.indices.contains(row),
+                  rows[row].id == source.layerID, !session.collapsedSmartFilterLayerIDs.contains(source.layerID),
+                  rows[row].smartFilters.contains(where: { $0.id == source.filterID }),
+                  info.draggingPasteboard.string(forType: Self.smartFilterType) == source.dragToken else { return nil }
+            let start = CGFloat(52 + (rows[row].effects?.kinds.count ?? 0) * 24 + 24)
+            let y = point.y - table.rect(ofRow: row).minY - start
+            guard y >= -24 else { return nil }
+            let insertion = min(rows[row].smartFilters.count, max(0, Int((y + 12) / 24)))
+            return (row, insertion)
+        }
+
         /// Reorders one layer to the row a drop above it would use: the list's own move, without the dragging
         /// plumbing, so anything that picks a row by itself — a test, a keyboard command — can reach it.
         @discardableResult func moveLayer(_ id: UUID, to row: Int) -> Bool {
@@ -597,6 +663,8 @@ final class LayerTableView: NSTableView {
         let currentSession = session ?? coordinator.session
 
         let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? LayerCell
+        if let menu = cell?.smartFilterMenu(at: event.locationInWindow) { return menu }
+        currentSession.selectedSmartFilter = nil
         let isEffect = cell?.selectEffect(at: event.locationInWindow, editing: false) == true
         if !isEffect {
             currentSession.effectSelection = nil
@@ -735,6 +803,10 @@ final class LayerTableView: NSTableView {
         guard row >= 0 else { return false }
         if displayedRows.indices.contains(row), displayedRows[row].isGroup == true { return false }
         let rect = rect(ofRow: row)
+        if displayedRows.indices.contains(row), !displayedRows[row].smartFilters.isEmpty {
+            // Child rows own their full area, including Option-drag. The parent keeps its clipping strip.
+            return point.y >= rect.minY + 52 - Self.clippingStrip && point.y < rect.minY + 52
+        }
         return point.y >= rect.maxY - min(Self.clippingStrip, rect.height / 3)
     }
     /// Command held over a thumbnail that loads a selection: that thumbnail shows its cursor.
@@ -798,6 +870,12 @@ final class LayerTableView: NSTableView {
             return
         }
         if row >= 0, let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? LayerCell,
+           cell.selectSmartFilter(at: event.locationInWindow, editing: event.clickCount > 1) {
+            window?.makeFirstResponder(self)
+            return
+        }
+        session?.selectedSmartFilter = nil
+        if row >= 0, let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? LayerCell,
            cell.selectEffect(at: event.locationInWindow, editing: event.clickCount > 1) {
             window?.makeFirstResponder(self)
             return
@@ -811,6 +889,10 @@ final class LayerTableView: NSTableView {
             displayIfNeeded()
         }
         super.mouseDown(with: event)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        (delegate as? NativeLayerList.Coordinator)?.clearSmartFilterDropIndicators(self)
+        super.draggingExited(sender)
     }
     override func keyDown(with event: NSEvent) {
         guard let event = ShortcutSettings.shared.canvasEvent(event) else { return }
@@ -857,6 +939,10 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     private let eye = EyeSwipeButton()
     private let effectRows = NSStackView()
     private var effectButtons: [LayerEffectRow] = []
+    private var smartFilterButtons: [LayerSmartFilterRow] = []
+    private var smartHeader: LayerSmartFilterHeader?
+    private let smartDropLine = NSBox()
+    private var smartDropTop: NSLayoutConstraint!
     private let disclosure = NSButton()
     private var indentation: NSLayoutConstraint!
     private let thumbnail = LayerThumbnailButton()
@@ -911,6 +997,18 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             effectRows.leadingAnchor.constraint(equalTo: leadingAnchor),
             effectRows.trailingAnchor.constraint(equalTo: trailingAnchor),
             effectRows.topAnchor.constraint(equalTo: topAnchor, constant: 52)
+        ])
+        smartDropLine.boxType = .custom
+        smartDropLine.fillColor = .controlAccentColor
+        smartDropLine.borderType = .noBorder
+        smartDropLine.isHidden = true
+        smartDropLine.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(smartDropLine)
+        smartDropTop = smartDropLine.topAnchor.constraint(equalTo: topAnchor, constant: 52)
+        NSLayoutConstraint.activate([
+            smartDropTop, smartDropLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 38),
+            smartDropLine.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            smartDropLine.heightAnchor.constraint(equalToConstant: 2)
         ])
         disclosure.isBordered = false
         disclosure.target = self
@@ -1015,7 +1113,10 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
 
     func configure(_ layer: ImageLayer, enabled: Bool, session: EditorSession, depth: Int, visible: Bool) {
         self.session = session
-        for row in effectButtons { effectRows.removeArrangedSubview(row); row.removeFromSuperview() }
+        for row in effectRows.arrangedSubviews { effectRows.removeArrangedSubview(row); row.removeFromSuperview() }
+        smartFilterButtons = []
+        smartHeader = nil
+        smartDropLine.isHidden = true
         effectButtons = (layer.effects?.kinds ?? []).map { kind in
             let row = LayerEffectRow(session: session, layerID: layer.id, kind: kind,
                                      enabled: layer.effects?.isEnabled(kind) == true,
@@ -1025,6 +1126,23 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             effectRows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: effectRows.widthAnchor).isActive = true
             return row
+        }
+        if !layer.smartFilters.isEmpty {
+            let collapsed = session.collapsedSmartFilterLayerIDs.contains(layer.id)
+            // Smaller child steps keep filter names usable in the narrow Layers panel, including nested folders.
+            let indent = CGFloat(min(depth, 4)) * 12 + (layer.maskSourceID == nil ? 0 : 12)
+            let header = LayerSmartFilterHeader(session: session, layerID: layer.id, collapsed: collapsed, indent: indent)
+            effectRows.addArrangedSubview(header)
+            header.widthAnchor.constraint(equalTo: effectRows.widthAnchor).isActive = true
+            smartHeader = header
+            if !collapsed {
+                smartFilterButtons = layer.smartFilters.map { filter in
+                    let row = LayerSmartFilterRow(session: session, layerID: layer.id, filter: filter, indent: indent)
+                    effectRows.addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: effectRows.widthAnchor).isActive = true
+                    return row
+                }
+            }
         }
         // A folder steps its contents in by the same distance a clipping mask does; the two add up.
         indentation.constant = CGFloat(min(depth, 8)) * 24 + (layer.maskSourceID == nil ? 0 : 24)
@@ -1112,7 +1230,21 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         row.select(editing: editing)
         return true
     }
+    func selectSmartFilter(at point: NSPoint, editing: Bool) -> Bool {
+        guard let row = smartFilterButtons.first(where: { $0.bounds.contains($0.convert(point, from: nil)) }) else { return false }
+        row.select(editing: editing)
+        return true
+    }
+    func smartFilterMenu(at point: NSPoint) -> NSMenu? {
+        smartFilterButtons.first(where: { $0.bounds.contains($0.convert(point, from: nil)) })?.contextMenu()
+    }
+    func showSmartFilterDrop(at insertion: Int?) {
+        guard let insertion else { smartDropLine.isHidden = true; return }
+        smartDropTop.constant = 52 + CGFloat(effectButtons.count + 1 + insertion) * 24
+        smartDropLine.isHidden = false
+    }
     func updateTarget() {
+        smartFilterButtons.forEach { $0.updateSelection() }
         effectButtons.forEach { $0.updateSelection() }
         if let layer = session?.document?.layers.first(where: { $0.id == layerID }),
            let sourceID = layer.maskSourceID,
@@ -1238,6 +1370,161 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         icon.accessibilityDescription = description
         adjustmentIcons[symbolName] = icon
         return icon
+    }
+}
+
+/// The stack disclosure belongs to the raster layer without becoming another layer selection.
+private final class LayerSmartFilterHeader: NSView {
+    private weak var session: EditorSession?
+    private let layerID: UUID
+    init(session: EditorSession, layerID: UUID, collapsed: Bool, indent: CGFloat) {
+        self.session = session; self.layerID = layerID
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 24).isActive = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel((collapsed ? "Expand" : "Collapse") + " Smart Filters")
+        let disclosure = NSButton()
+        disclosure.isBordered = false
+        disclosure.image = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)
+        disclosure.target = self; disclosure.action = #selector(toggle)
+        disclosure.setAccessibilityLabel((collapsed ? "Expand" : "Collapse") + " Smart Filters")
+        let title = NSTextField(labelWithString: "Smart Filters")
+        title.font = .systemFont(ofSize: 11, weight: .medium)
+        title.textColor = .secondaryLabelColor
+        for view in [disclosure, title] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        NSLayoutConstraint.activate([
+            disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28 + indent),
+            disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
+            disclosure.widthAnchor.constraint(equalToConstant: 20), disclosure.heightAnchor.constraint(equalToConstant: 22),
+            title.leadingAnchor.constraint(equalTo: disclosure.trailingAnchor, constant: 4),
+            title.centerYAnchor.constraint(equalTo: centerYAnchor), title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+    @objc private func toggle() {
+        guard let session else { return }
+        if session.collapsedSmartFilterLayerIDs.contains(layerID) { session.collapsedSmartFilterLayerIDs.remove(layerID) }
+        else { session.collapsedSmartFilterLayerIDs.insert(layerID) }
+    }
+    override func mouseDown(with event: NSEvent) { toggle() }
+    override func accessibilityPerformPress() -> Bool { toggle(); return true }
+}
+
+/// A filter keeps a stable identity when moved, edited or deleted within its parent's stack.
+private final class LayerSmartFilterRow: NSView, NSDraggingSource {
+    fileprivate weak var session: EditorSession?
+    fileprivate let layerID: UUID
+    fileprivate let filterID: UUID
+    fileprivate var dragToken: String { layerID.uuidString + ":" + filterID.uuidString }
+    private let enabled: Bool
+    private let title: String
+    private var dragDown: NSEvent?
+    private let eye = NSButton()
+    init(session: EditorSession, layerID: UUID, filter: SmartFilter, indent: CGFloat) {
+        self.session = session; self.layerID = layerID; filterID = filter.id
+        enabled = filter.enabled; title = filter.adjustment.kind.rawValue
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 24).isActive = true
+        eye.isBordered = false
+        eye.image = NSImage(systemSymbolName: enabled ? "eye" : "eye.slash", accessibilityDescription: nil)
+        eye.imagePosition = .imageOnly
+        eye.contentTintColor = .secondaryLabelColor
+        eye.target = self; eye.action = #selector(toggle)
+        eye.isEnabled = session.canEditLayers
+        eye.setAccessibilityLabel((enabled ? "Hide " : "Show ") + title)
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = enabled ? .labelColor : .secondaryLabelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.usesSingleLineMode = true
+        for view in [eye, label] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        NSLayoutConstraint.activate([
+            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 40 + indent),
+            eye.centerYAnchor.constraint(equalTo: centerYAnchor),
+            eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 22),
+            label.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 6),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor), label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+        ])
+        toolTip = "Double-click to edit; drag to reorder " + title
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(title + " smart filter")
+        updateSelection()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        return eye.frame.contains(local) ? eye : self
+    }
+    func select(editing: Bool) {
+        if editing { session?.editSmartFilter(layerID: layerID, filterID: filterID) }
+        else { session?.selectSmartFilter(layerID: layerID, filterID: filterID) }
+        var ancestor = superview
+        while let view = ancestor, !(view is NSTableView) { ancestor = view.superview }
+        if let ancestor { window?.makeFirstResponder(ancestor) }
+        updateSelection()
+    }
+    override func mouseDown(with event: NSEvent) {
+        dragDown = event.clickCount == 1 && session?.canEditLayers == true ? event : nil
+        select(editing: event.clickCount > 1)
+    }
+    override func mouseUp(with event: NSEvent) { dragDown = nil }
+    override func mouseDragged(with event: NSEvent) {
+        guard let down = dragDown else { return }
+        let dx = event.locationInWindow.x - down.locationInWindow.x
+        let dy = event.locationInWindow.y - down.locationInWindow.y
+        guard dx * dx + dy * dy >= 9, session?.canEditLayers == true else { return }
+        dragDown = nil
+        let item = NSPasteboardItem()
+        item.setString(dragToken, forType: NativeLayerList.Coordinator.smartFilterType)
+        let dragging = NSDraggingItem(pasteboardWriter: item)
+        let snapshot = NSImage(size: bounds.size)
+        if let rep = bitmapImageRepForCachingDisplay(in: bounds) {
+            cacheDisplay(in: bounds, to: rep)
+            snapshot.addRepresentation(rep)
+        }
+        dragging.setDraggingFrame(bounds, contents: snapshot)
+        beginDraggingSession(with: [dragging], event: down, source: self)
+    }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        var ancestor = superview
+        while let view = ancestor, !(view is NSTableView) { ancestor = view.superview }
+        if let table = ancestor as? NSTableView, let coordinator = table.delegate as? NativeLayerList.Coordinator {
+            coordinator.clearSmartFilterDropIndicators(table)
+        }
+    }
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu() }
+    func contextMenu() -> NSMenu {
+        select(editing: false)
+        let menu = NSMenu()
+        for (name, action) in [("Edit Smart Filter…", #selector(edit)), (enabled ? "Disable Smart Filter" : "Enable Smart Filter", #selector(toggle)), ("Delete Smart Filter", #selector(deleteFilter))] {
+            let item = NSMenuItem(title: name, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = session?.canEditLayers == true
+            menu.addItem(item)
+        }
+        return menu
+    }
+    @objc private func edit() { session?.editSmartFilter(layerID: layerID, filterID: filterID) }
+    @objc private func toggle() { session?.toggleSmartFilter(layerID: layerID, filterID: filterID) }
+    @objc private func deleteFilter() { session?.deleteSmartFilter(layerID: layerID, filterID: filterID) }
+    override func accessibilityPerformPress() -> Bool { select(editing: false); return true }
+    func updateSelection() {
+        let selected = session?.selectedSmartFilter == SmartFilterSelection(layerID: layerID, filterID: filterID)
+        layer?.backgroundColor = selected ? NSColor.controlAccentColor.withAlphaComponent(0.3).cgColor : NSColor.clear.cgColor
     }
 }
 

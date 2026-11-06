@@ -17,7 +17,7 @@ extension UTType {
 
 nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write.
-    static let current = 21
+    static let current = 22
     /// Every version `load` accepts: each one a release has written (1 through `current`), and 27 from the
     /// GIF branch's own builds. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -50,6 +50,7 @@ nonisolated struct ProjectLayerRecord: Codable, Sendable {
     var maskEnabled: Bool? = nil
     var maskSourceID: UUID? = nil
     var adjustment: LayerAdjustment? = nil
+    var smartFilters: [SmartFilter]? = nil
     /// A mask moved apart from its layer: where it sits on the document.
     var maskPlacement: LayerTransform? = nil
     /// Nil (older projects) is linked.
@@ -391,7 +392,15 @@ actor ProjectStore {
                       text.fontRuns == nil || manifest.version >= 11,
                       layer.imageFile != nil, layer.isGroup != true, layer.adjustment == nil else { throw ProjectError.invalid }
             }
+            if let filters = layer.smartFilters {
+                guard manifest.version >= 22, filters.count <= SmartFilter.maximumCount,
+                      layer.isGroup != true, layer.adjustment == nil, layer.shape == nil, layer.text == nil,
+                      layer.gif == nil, layer.imageFile != nil,
+                      Set(filters.map(\.id)).count == filters.count,
+                      filters.allSatisfy({ $0.isValid }) else { throw ProjectError.invalid }
+            }
             if let adjustment = layer.adjustment {
+                guard adjustment.blurPreserveTransparency == nil || manifest.version >= 22 else { throw ProjectError.invalid }
                 guard manifest.version >= 7, layer.isGroup != true, layer.imageFile == nil, adjustment.isValid else { throw ProjectError.invalid }
                 if adjustment.kind == .gaussianBlur || adjustment.kind == .motionBlur || adjustment.kind == .addNoise {
                     guard manifest.version >= 9 else { throw ProjectError.invalid }

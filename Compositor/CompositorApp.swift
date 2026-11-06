@@ -9,8 +9,15 @@ struct CompositorApp: App {
     @AppStorage("adjustments.visible") private var showsAdjustments = true
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
-        Button("\(kind.rawValue)…") { session.beginFilter(kind) }
-            .disabled(!(kind == .vignette ? session.canVignette : session.canAdjustColors) || session.hueSaturation != nil)
+        let smartKind = SmartFilter.supportedKinds.first { $0.filterKind == kind }
+        let addsSmartFilter = smartKind != nil && !session.isMaskSelected && session.activeLayer?.adjustment == nil
+        let canPerform = addsSmartFilter ? smartKind.map { session.canAddSmartFilter($0) } == true
+            : (kind == .vignette ? session.canVignette : session.canAdjustColors) && session.hueSaturation == nil
+        return Button("\(kind.rawValue)…") {
+            if addsSmartFilter, let smartKind { session.addSmartFilter(smartKind) }
+            else { session.beginFilter(kind) }
+        }
+        .disabled(!canPerform)
     }
     var body: some Scene {
         Window("Compositor", id: "editor") {
@@ -384,6 +391,12 @@ struct CompositorApp: App {
                             Button(kind.rawValue + "…") { session.addAdjustment(kind) }
                         }
                     }.disabled(!session.canEditLayers || session.document == nil)
+                    Menu("Add Smart Filter") {
+                        ForEach(SmartFilter.supportedKinds, id: \.self) { kind in
+                            Button(kind.rawValue + "…") { session.addSmartFilter(kind) }
+                                .disabled(!session.canAddSmartFilter(kind))
+                        }
+                    }.disabled(!SmartFilter.supportedKinds.contains { session.canAddSmartFilter($0) })
                     Button("Edit Adjustment…") {
                         if let id = session.activeLayerID { session.requestAdjustmentEditing(id) }
                     }.disabled(!session.canNavigateLayers || session.activeLayer?.adjustment?.kind.isEditable != true)

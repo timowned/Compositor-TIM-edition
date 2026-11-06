@@ -548,6 +548,7 @@ final class CanvasView: NSView {
             let opacity: Double
             let blendMode: LayerBlendMode
             let adjustment: LayerAdjustment?
+            let smartFilters: [SmartFilter]
             let effects: LayerEffects?
             /// Where the mask shows when placed apart from the layer.
             let maskPlacement: LayerTransform?
@@ -597,7 +598,7 @@ final class CanvasView: NSView {
         let state = DisplayState(brushRevision: session.brushRevision, pixelGrid: session.showsPixelGrid, documentID: document?.id, size: document?.size, renderBounds: renderBounds, viewport: session.viewport,
             layers: (document.map { $0.layers.contains(where: { $0.maskSourceID != nil }) ? $0.layers : $0.renderLayers } ?? []).filter { $0.asset != nil || $0.adjustment != nil }.map {
                 DisplayState.Layer(id: $0.id, transform: session.displayedTransform(for: $0),
-                                   imageID: session.displayedAsset(for: $0).map { ObjectIdentifier($0.image) }, maskID: session.displayedLayer(for: $0).mask?.enabledImage.map { ObjectIdentifier($0) }, maskSourceID: $0.maskSourceID, parentID: $0.parentID, visible: visible.contains($0.id), opacity: (opacities[$0.id] ?? $0.opacity), blendMode: session.displayedBlendMode(for: $0), adjustment: $0.adjustment, effects: $0.effects,
+                                   imageID: session.displayedAsset(for: $0).map { ObjectIdentifier($0.image) }, maskID: $0.mask?.enabledImage.map { ObjectIdentifier($0) }, maskSourceID: $0.maskSourceID, parentID: $0.parentID, visible: visible.contains($0.id), opacity: (opacities[$0.id] ?? $0.opacity), blendMode: session.displayedBlendMode(for: $0), adjustment: $0.adjustment, smartFilters: $0.smartFilters, effects: $0.effects,
                                    maskPlacement: session.displayedMaskPlacement(for: $0))
             },
             folderMasks: (document?.layers ?? []).filter { $0.isGroup && $0.mask != nil }.map {
@@ -1025,6 +1026,8 @@ final class CanvasView: NSView {
             guard let layer = byID[id] else { return }
             let displayedLayer = session.displayedLayer(for: layer)
             let displayedAsset = displayedLayer.asset
+            let displayedImage = layer.smartFilters.contains(where: \.enabled)
+                ? displayedAsset?.deep ?? displayedAsset?.image : displayedAsset?.image
             let displayedMask = displayedLayer.mask
             // Text being edited draws as it will be committed, in its place among the layers.
             if layer.id == session.textDraft?.layerID {
@@ -1044,10 +1047,21 @@ final class CanvasView: NSView {
             let stroke = session.brushStroke?.layer.id == layer.id ? session.brushStroke
                 : session.gradientEdit?.raster.layer.id == layer.id ? session.gradientEdit?.raster
                 : session.pixelMove?.raster.layer.id == layer.id ? session.pixelMove?.raster : nil
+            if let stroke, layer.smartFilters.contains(where: \.enabled) {
+                drawSmartFilterStroke(layer, stroke: stroke, opacity: opacity, scale: scale, center: center, in: context)
+                return
+            }
             // An empty layer has nothing to draw, unless a filter (Vignette) is previewing pixels onto it.
             guard layer.asset != nil || stroke != nil || session.filterEdit?.previewImage(for: layer.id) != nil else { return }
             // Smudge or Liquify in progress: the layer as the stroke has reshaped it so far, across the canvas.
             if let warp = session.warpStroke, warp.layer.id == layer.id, let image = warp.image {
+                if layer.smartFilters.contains(where: \.enabled) {
+                    do {
+                        let stroke = try session.makeWarpRasterEdit(warp, result: image, layer: layer)
+                        drawSmartFilterStroke(layer, stroke: stroke, opacity: opacity, scale: scale, center: center, in: context)
+                    } catch { session.brushError = error.localizedDescription }
+                    return
+                }
                 let canvas = LayerTransform(origin: .zero, size: document.size)
                 let mask = displayedMask?.clipImage(placement: session.displayedMaskPlacement(for: layer) ?? session.displayedTransform(for: layer), over: canvas, width: warp.width, height: warp.height, limit: 2048)
                 LayerRenderer.draw(image, transform: canvas, center: center(canvas.center), scale: scale,
@@ -1072,7 +1086,7 @@ final class CanvasView: NSView {
                     scale: scale, opacity: opacity, blendMode: blendMode(of: layer), mask: nil, in: context)
                 return
             }
-            if stroke == nil, let distorted = session.distortPreview(for: layer) {
+            if stroke == nil, let distorted = session.distortPreview(for: displayedLayer) {
                 LayerRenderer.draw(distorted.image, transform: distorted.transform, center: center(distorted.transform.center),
                     scale: scale, opacity: opacity, blendMode: blendMode(of: layer),
                     mask: distorted.mask, in: context)
@@ -1098,6 +1112,13 @@ final class CanvasView: NSView {
                     height: owner.asset?.image.height ?? Int(base.size.height.rounded()),
                     limit: session.transformEdit != nil ? min(2048, steady) : steady)
             }()
+            if layer.smartFilters.contains(where: \.enabled), let image = displayedImage,
+               let effects = LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects) {
+                let grown = LayerEffectsRenderer.placed(transform, image: effects.image, inset: effects.inset)
+                LayerRenderer.draw(effects.image, transform: grown, center: center(grown.center), scale: scale,
+                    opacity: opacity, blendMode: blendMode(of: layer), in: context)
+                return
+            }
             // A stroke or drop shadow is drawn around the layer's pixels, on a canvas grown to hold it.
             if stroke == nil, displayedAsset != nil,
                let effects = session.effectsPreviews.preview(for: displayedLayer, mask: mask, transform: transform,
@@ -1175,11 +1196,11 @@ final class CanvasView: NSView {
                     image: previous?.raster == nil ? previous?.image : nil, raster: previous?.raster,
                     transform: transform, center: center(transform.center), scale: scale,
                     opacity: opacity, blendMode: blendMode(of: layer), in: context)
-            } else if let asset = session.displayedAsset(for: layer), let raster = asset.raster, session.hueSaturation?.previewImage(for: layer.id) == nil && session.levels?.previewImage(for: layer.id) == nil && session.filterEdit?.previewImage(for: layer.id) == nil {
+            } else if let asset = displayedAsset, let raster = asset.raster, session.hueSaturation?.previewImage(for: layer.id) == nil && session.levels?.previewImage(for: layer.id) == nil && session.filterEdit?.previewImage(for: layer.id) == nil {
                 TiledLayerRenderer.drawRaster(raster, transform: transform, center: center(transform.center), scale: scale,
                     opacity: opacity, blendMode: blendMode(of: layer),
                     mask: mask, in: context)
-            } else if let image = session.filterEdit?.previewImage(for: layer.id) ?? session.levels?.previewImage(for: layer.id) ?? session.hueSaturation?.previewImage(for: layer.id) ?? session.displayedAsset(for: layer)?.image {
+            } else if let image = session.filterEdit?.previewImage(for: layer.id) ?? session.levels?.previewImage(for: layer.id) ?? session.hueSaturation?.previewImage(for: layer.id) ?? displayedImage {
                 // LayerRenderer picks a sharp reduction for the image and its mask itself.
                 LayerRenderer.draw(image, transform: transform,
                     center: center(transform.center), scale: scale,
@@ -1241,6 +1262,42 @@ final class CanvasView: NSView {
             return { clip.apply(scale: scale, center: origin, in: $0) }
         }, in: context) { live.drawComposite($0, in: context) }
         drawNewText(context)
+    }
+
+    /// Sparse paint cannot be filtered one tile at a time: blur and noise reduction read neighboring pixels.
+    /// Materialize the current source first, then use exactly the committed layer's filter/mask/effect order.
+    private func drawSmartFilterStroke(_ layer: ImageLayer, stroke: BrushStroke, opacity: Double, scale: CGFloat,
+                                       center: (CGPoint) -> CGPoint, in context: CGContext) {
+        do {
+            let preview = try stroke.paintSnapshot()
+            let asset: ImportedImage
+            let transform: LayerTransform
+            let owned: LayerMask?
+            let maskPlacement: LayerTransform?
+            if stroke.isMask {
+                guard let original = session.displayedAsset(for: layer) else { return }
+                asset = original
+                transform = session.displayedTransform(for: layer)
+                owned = stroke.layer.mask?.replacing(preview.asset)
+                maskPlacement = preview.transform
+            } else {
+                asset = preview.asset
+                transform = preview.transform
+                owned = layer.mask
+                maskPlacement = session.displayedMaskPlacement(for: layer) ?? layer.transform
+            }
+            let source = try DeepLayer.flattened(asset) ?? asset.image
+            let image = try SmartFilterRenderer.render(image: source, filters: layer.smartFilters)
+            let mask = owned?.clipImage(placement: maskPlacement, over: transform, width: image.width, height: image.height)
+            if let effects = LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects) {
+                let grown = LayerEffectsRenderer.placed(transform, image: effects.image, inset: effects.inset)
+                LayerRenderer.draw(effects.image, transform: grown, center: center(grown.center), scale: scale,
+                    opacity: opacity, blendMode: blendMode(of: layer), in: context)
+            } else {
+                LayerRenderer.draw(image, transform: transform, center: center(transform.center), scale: scale,
+                    opacity: opacity, blendMode: blendMode(of: layer), mask: mask, in: context)
+            }
+        } catch { session.brushError = error.localizedDescription }
     }
 
     /// Text being edited, as it shows among the layers: as it will be committed, with its effects around it. They stay
@@ -2942,6 +2999,13 @@ extension CanvasView {
     /// The layers composited as `drawLayers` composites them, over nothing. Nil when a layer needs the Core Graphics
     /// canvas.
     private func gpuLayers(_ document: CanvasDocument, placement: GPUPlacement) -> CIImage? {
+        // Live smart-filter sources need their complete neighborhood before masks/effects are applied.
+        // The Core Graphics path materializes the current sparse paint rather than filtering its tiles apart.
+        if document.layers.contains(where: { layer in
+            layer.smartFilters.contains(where: \.enabled) && (session.brushStroke?.layer.id == layer.id
+                || session.gradientEdit?.raster.layer.id == layer.id || session.pixelMove?.raster.layer.id == layer.id
+                || session.warpStroke?.layer.id == layer.id)
+        }) { return nil }
         handOffTextEffects(document)
         session.effectsPreviews.prepare(layers: document.layers)
         let byID = Dictionary(uniqueKeysWithValues: document.layers.map { ($0.id, $0) })
@@ -3213,6 +3277,8 @@ extension CanvasView {
             }
             let displayedLayer = session.displayedLayer(for: layer)
             let displayedAsset = displayedLayer.asset
+            let displayedImage = layer.smartFilters.contains(where: \.enabled)
+                ? displayedAsset?.deep ?? displayedAsset?.image : displayedAsset?.image
             let displayedMask = displayedLayer.mask
             guard displayedAsset != nil || session.filterEdit?.previewImage(for: layer.id) != nil else {
                 ownPrint = "none \(layer.id)"
@@ -3242,7 +3308,7 @@ extension CanvasView {
                 }
                 return GPUBlend.faded(warped, opacity)
             }
-            if let distorted = session.distortPreview(for: layer) {
+            if let distorted = session.distortPreview(for: displayedLayer) {
                 guard var image = placement.place(distorted.image, transform: distorted.transform) else { unsupported = true; return nil }
                 if let mask = distorted.mask.flatMap({ placement.place($0, transform: distorted.transform, mask: true) }) {
                     image = GPUBlend.masked(image, by: mask)
@@ -3262,6 +3328,13 @@ extension CanvasView {
                     height: displayedAsset?.image.height ?? Int(transform.size.height.rounded()),
                     limit: session.transformEdit != nil ? min(2048, steady) : steady)
             }()
+            if layer.smartFilters.contains(where: \.enabled), let image = displayedImage,
+               let effects = LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects) {
+                let grown = LayerEffectsRenderer.placed(transform, image: effects.image, inset: effects.inset)
+                guard let placed = placement.place(effects.image, transform: grown) else { unsupported = true; return nil }
+                ownPrint = "smart effects \(layer.id) \(ObjectIdentifier(effects.image)) \(grown) \(opacity)"
+                return GPUBlend.faded(placed, opacity)
+            }
             if displayedAsset != nil,
                let effects = session.effectsPreviews.preview(for: displayedLayer, mask: mask, transform: transform,
                     maskPlacement: session.displayedMaskPlacement(for: layer), completion: { [weak self] in

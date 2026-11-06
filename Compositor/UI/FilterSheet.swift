@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The open filter's panel: its settings, Preview, and Cancel / OK.
+/// The open filter’s panel: its settings, Preview, and explicit Cancel / Apply.
 struct FilterSheet: View {
     @Bindable var session: EditorSession
     var docked = false
@@ -201,6 +201,9 @@ struct FilterSheet: View {
             if docked {
                 Button("Reset") { session.separateDockedAdjustmentUndoStep(); update { $0 = FilterSettings() } }
             }
+            if !docked && session.smartFilterEditing != nil {
+                Button("Reset") { session.resetSmartFilter() }
+            }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
             if !docked && session.adjustmentOriginal == nil {
                 Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true },
@@ -209,7 +212,7 @@ struct FilterSheet: View {
             if let error = edit?.previewError {
                 Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            if session.adjustmentOriginal == nil && session.selection != nil {
+            if session.adjustmentOriginal == nil && session.smartFilterEditing == nil && session.selection != nil {
                 Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
             }
             if !docked {
@@ -249,7 +252,7 @@ struct FilterSheet: View {
                             .help("Close the filter and add the depth the haze goes by as a new layer: white is near, black is far")
                             .disabled(volumetricWaiting)
                     }
-                    Button("OK") { Task { await session.commitFilter() } }
+                    Button(session.smartFilterEditing != nil ? "Apply" : "OK") { Task { await session.commitFilter() } }
                         .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
                         .disabled(edit?.kind.isAutomatic == true && (edit?.preparing == true || edit?.previewError != nil) || volumetricWaiting)
                 }

@@ -74,6 +74,7 @@ extension EditorSession {
     /// The Delete key: clears the selection when there is one; otherwise deletes the
     /// targeted mask, or the layer when its pixels are targeted.
     func deleteKeyPressed() {
+        if let selectedSmartFilter { deleteSmartFilter(layerID: selectedSmartFilter.layerID, filterID: selectedSmartFilter.filterID); return }
         if selectedEffect != nil { removeSelectedEffect(); return }
         if selection != nil { Task { await clearSelectedPixels() } }
         else { deleteLayerOrMask() }
@@ -82,6 +83,7 @@ extension EditorSession {
     /// The trash button and Delete without a selection: with one layer's mask thumbnail targeted
     /// only the mask goes; otherwise every selected layer does, in one undo step.
     func deleteLayerOrMask() {
+        if let selectedSmartFilter { deleteSmartFilter(layerID: selectedSmartFilter.layerID, filterID: selectedSmartFilter.filterID); return }
         if selectedEffect != nil { removeSelectedEffect(); return }
         if isMaskSelected, activeLayer.flatMap({ selectedMask(for: $0) }) != nil, selectedLayerIDs.count <= 1 { deleteLayerMask() }
         else { deleteSelectedLayers() }
@@ -94,7 +96,7 @@ extension EditorSession {
     /// first, and the Crop tool's rectangle doesn't block it.
     var canInvert: Bool {
         _ = showsBusy
-        guard document != nil, textDraft == nil, let layer = activeLayer, !isProjectBusy, !isImporting, brushStroke == nil, pixelMove == nil,
+        guard smartFilterEditing == nil, document != nil, textDraft == nil, let layer = activeLayer, !isProjectBusy, !isImporting, brushStroke == nil, pixelMove == nil,
               renamingLayerID == nil, !showsNewDocument, !showsImporter, selectedLayerIDs.count == 1, !layer.isGroup || isMaskSelected,
               document?.effectiveVisibleIDs.contains(layer.id) == true, selection?.isEmpty != true else { return false }
         return isMaskSelected ? selectedMask(for: layer)?.isEnabled == true : layer.asset != nil
