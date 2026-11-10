@@ -20,7 +20,9 @@ struct AdjustmentsSidebar: View {
             LayersFooter(session: session)
         }
         .frame(width: width)
-        .onChange(of: visible) { _, shown in session.showsAdjustmentTab = shown }
+        .onChange(of: visible) { _, shown in
+            if shown { session.showAdjustmentsTab() } else { session.showLayersTab() }
+        }
         .task(id: session.adjustmentEditingID) {
             if let id = session.adjustmentEditingID { await session.beginAdjustmentEditing(id) }
         }

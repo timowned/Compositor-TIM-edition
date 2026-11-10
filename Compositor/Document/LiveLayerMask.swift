@@ -21,7 +21,10 @@ nonisolated enum LiveMaskGraph {
 
 extension EditorSession {
     func canLinkMask(source: UUID, target: UUID) -> Bool {
-        guard canEditLayers, source != target, let layers = document?.layers,
+        canEditLayers && isValidMaskLink(source: source, target: target)
+    }
+    private func isValidMaskLink(source: UUID, target: UUID) -> Bool {
+        guard source != target, let layers = document?.layers,
               layers.contains(where: { $0.id == source && !$0.isGroup && $0.adjustment == nil }),
               layers.contains(where: { $0.id == target && !$0.isGroup }) else { return false }
         var records = layers.map(\.hierarchyRecord)
@@ -247,16 +250,24 @@ extension EditorSession {
 
 
 extension EditorSession {
+    private var canStartClippingEdit: Bool {
+        canEditLayers || (dockedAdjustmentTitle != nil && canNavigateLayers)
+    }
     func canToggleClippingMask(_ id: UUID) -> Bool {
-        guard canEditLayers, let layers = document?.layers,
+        guard canStartClippingEdit, let layers = document?.layers,
               let layer = layers.first(where: { $0.id == id }), !layer.isGroup else { return false }
         if layer.maskSourceID != nil { return true }
         let siblings = layers.filter { $0.parentID == layer.parentID }
         guard let index = siblings.firstIndex(where: { $0.id == id }), index > 0, !siblings[index-1].isGroup else { return false }
-        return canLinkMask(source: siblings[index-1].maskSourceID ?? siblings[index-1].id, target: id)
+        return isValidMaskLink(source: siblings[index-1].maskSourceID ?? siblings[index-1].id, target: id)
     }
     /// Option-click clips to the next lower sibling, sharing its base when it is already clipped.
     func toggleClippingMask(_ id: UUID) {
+        guard canToggleClippingMask(id) else { return }
+        if dockedAdjustmentTitle != nil {
+            finishAdjustmentForClipping { $0.toggleClippingMask(id) }
+            return
+        }
         guard canEditLayers, let layers = document?.layers,
               let layer = layers.first(where: { $0.id == id }), !layer.isGroup else { return }
         if layer.maskSourceID != nil { removeLiveMask(from: id); return }
@@ -278,7 +289,7 @@ extension EditorSession {
     }
     var selectedClippingTitle: String { releasesSelectedClipping ? "Release Clipping Mask" : "Create Clipping Mask" }
     var canToggleSelectedClipping: Bool {
-        guard canEditLayers else { return false }
+        guard canStartClippingEdit else { return false }
         return releasesSelectedClipping || clippedSelection() != nil
     }
     /// Create Clipping Mask for the selected layers, as in Photoshop: each not yet clipped, from the bottom up, is
@@ -300,6 +311,13 @@ extension EditorSession {
     /// ones clipped above it to the same base too, as releasing one does.
     func toggleSelectedClipping() {
         guard canToggleSelectedClipping, let document else { return }
+        if dockedAdjustmentTitle != nil {
+            let targets = clippingTargets
+            finishAdjustmentForClipping {
+                if $0.clippingTargets == targets { $0.toggleSelectedClipping() }
+            }
+            return
+        }
         if releasesSelectedClipping {
             var releases = Set<UUID>()
             for target in document.layers where clippingTargets.contains(target.id) {
@@ -319,6 +337,16 @@ extension EditorSession {
             beginEdit("Create Clipping Mask")
             self.document?.layers = layers
             endEdit()
+        }
+    }
+    private func finishAdjustmentForClipping(_ action: @escaping @MainActor (EditorSession) -> Void) {
+        let editedLayer = adjustmentEditingID
+        requestAdjustmentNavigation { [weak self] in
+            guard let self else { return }
+            action(self)
+            if self.showsAdjustmentTab, let editedLayer, self.activeLayerID == editedLayer {
+                self.showAdjustmentsTab()
+            }
         }
     }
     /// A moved layer stops clipping when it no longer belongs to the contiguous stack above its base.

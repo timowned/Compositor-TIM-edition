@@ -67,6 +67,20 @@ extension EditorSession {
         return await resolveDockedAdjustment(.apply)
     }
 
+    /// Leaving the editor settles its live edit before exposing layer controls.
+    func showLayersTab() {
+        guard dockedAdjustmentTitle != nil else { showsAdjustmentTab = false; return }
+        if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
+        requestAdjustmentNavigation { [weak self] in self?.showsAdjustmentTab = false }
+    }
+
+    func showAdjustmentsTab() {
+        showsAdjustmentTab = true
+        guard dockedAdjustmentTitle == nil, let layer = activeLayer, let kind = layer.adjustment?.kind,
+              kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true else { return }
+        requestAdjustmentEditing(layer.id)
+    }
+
     /// Capture the document before any modal or render can suspend this request.
     func requestAdjustmentNavigation(_ action: @escaping @MainActor () -> Void) {
         guard !adjustmentNavigationPending, canNavigateLayers else { return }

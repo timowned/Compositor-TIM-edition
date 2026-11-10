@@ -115,9 +115,9 @@ struct LayersHeader: View {
                     .padding(.trailing, 6)
             } else {
                 if let selection = adjustmentsSelected {
-                    panelTab("Layers", selected: !selection.wrappedValue) { selection.wrappedValue = false }
+                    panelTab("Layers", selected: !selection.wrappedValue) { session.showLayersTab() }
                     if showsAdjustmentsTab {
-                        panelTab("Adjustments", selected: selection.wrappedValue) { selection.wrappedValue = true }
+                        panelTab("Adjustments", selected: selection.wrappedValue) { session.showAdjustmentsTab() }
                     }
                 } else {
                     Text("Layers").font(.system(size: 12, weight: .semibold))

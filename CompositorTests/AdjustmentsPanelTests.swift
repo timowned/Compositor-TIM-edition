@@ -69,6 +69,36 @@ import Testing
         #expect(session.showsAdjustmentTab)
     }
 
+    @Test func switchingToLayersUnlocksControlsWithoutChangingSelection() async throws {
+        let session = try pixelSession()
+        session.addAdjustment(.curves)
+        let id = try #require(session.activeLayerID)
+        await session.beginAdjustmentEditing(id)
+        let adjustment = try #require(session.activeLayer?.adjustment)
+        session.showLayersTab()
+        for _ in 0..<100 where session.adjustmentNavigationPending { await Task.yield() }
+        #expect(!session.showsAdjustmentTab)
+        #expect(session.canEditLayers)
+        #expect(session.canToggleClippingMask(id))
+        #expect(session.activeLayerID == id)
+        #expect(session.activeLayer?.adjustment == adjustment)
+        session.showAdjustmentsTab()
+        #expect(session.adjustmentEditingID == id)
+    }
+
+    @Test func newAdjustmentCanBeClippedWithoutReselectingIt() async throws {
+        let session = try pixelSession()
+        let base = try #require(session.activeLayerID)
+        session.addAdjustment(.curves)
+        let id = try #require(session.activeLayerID)
+        await session.beginAdjustmentEditing(id)
+        #expect(session.canToggleClippingMask(id))
+        session.toggleClippingMask(id)
+        for _ in 0..<100 where session.adjustmentNavigationPending { await Task.yield() }
+        #expect(session.activeLayerID == id)
+        #expect(session.activeLayer?.maskSourceID == base)
+    }
+
     private func pixelSession() throws -> EditorSession {
         let session = EditorSession()
         session.createDocument(width: 20, height: 20)
