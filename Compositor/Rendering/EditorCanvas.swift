@@ -773,7 +773,7 @@ final class CanvasView: NSView {
             if let pixel = self.marqueeDragPixel, let kind = self.session.lassoDraft?.kind, kind == .rectangle || kind == .ellipse {
                 self.dragMarqueeDraft(to: pixel, flags: event.modifierFlags)
             }
-            // So does a crop drag as Option (symmetry) or Control (no snapping) changes.
+            // Crop also updates immediately when its resize or snapping modifiers change.
             if let drag = self.cropDrag, self.session.tool == .crop, let document = self.session.document, let window = self.window {
                 self.dragCrop(drag, to: self.convert(window.mouseLocationOutsideOfEventStream, from: nil),
                               flags: event.modifierFlags, documentSize: document.size)
@@ -1556,7 +1556,7 @@ final class CanvasView: NSView {
             // The Move tool's cursor depends on the pointer (handles, Option to duplicate), so match it here.
             : session.tool == .move ? window.map { transformCursor(at: convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? .arrow
             : session.tool == .type ? .iBeam
-            : session.tool == .idle ? .arrow
+            : session.tool == .idle || session.tool == .crop ? .arrow
             : session.tool == .zoom ? (optionHeld ? Self.zoomOutCursor : Self.zoomInCursor)
             : .crosshair
     }
@@ -2735,15 +2735,14 @@ final class CanvasView: NSView {
     }
 
     private func beginCropDrag(at point: CGPoint) {
-        guard let document = session.document else { return }
+        guard let document = session.document, let rect = session.visibleCropRect else { return }
         let pixel = session.viewport.documentPoint(from: point, documentSize: document.size)
-        let rect = session.visibleCropRect ?? CGRect(origin: pixel, size: .zero)
         let mode: CropDrag.Mode
         if let region = transformOverlay.cropResizeRegions.first(where: { $0.rect.contains(point) }) {
             mode = .resize(region.index)
         } else if session.cropRect?.contains(pixel) == true,
                   rect != CGRect(origin: .zero, size: document.size) { mode = .move }
-        else { mode = .create; session.cropRect = nil }
+        else { return }
         cropDrag = CropDrag(start: pixel, original: rect, mode: mode)
         let targets = session.cropSnapTargets()
         cropSnap = CropSnap(xs: targets.xs, ys: targets.ys, tolerance: Self.cropSnapDistance / max(session.viewport.pointsPerPixel, 0.0001))
@@ -2753,14 +2752,17 @@ final class CanvasView: NSView {
         dragCursor?.set()
     }
 
-    /// Reshapes the crop frame for the pointer at `point` (view coordinates): Option keeps the frame's center
-    /// fixed, and edges snap to nearby layer and canvas edges unless Control is held.
+    /// Resizes with the same modifiers as Free Transform. Control disables edge snapping.
     private func dragCrop(_ drag: CropDrag, to point: CGPoint, flags: NSEvent.ModifierFlags, documentSize: CGSize) {
         let pixel = session.viewport.documentPoint(from: point, documentSize: documentSize)
         let symmetric = flags.contains(.option)
-        var next = drag.updated(to: pixel, ratio: session.cropRatio, symmetric: symmetric)
+        let shift = flags.contains(.shift)
+        let ratio = session.cropRatio
+        var next = drag.updated(to: pixel, ratio: ratio, symmetric: symmetric,
+                                shift: shift, command: flags.contains(.command))
         if let cropSnap, session.snappingEnabled, !flags.contains(.control) {
-            next = cropSnap.apply(next, drag: drag, point: pixel, ratio: session.cropRatio, symmetric: symmetric)
+            let snapRatio = ratio ?? (shift ? drag.original.width / drag.original.height : nil)
+            next = cropSnap.apply(next, drag: drag, point: pixel, ratio: snapRatio, symmetric: symmetric)
         }
         if CropGeometry.valid(next) { session.cropRect = next }
     }

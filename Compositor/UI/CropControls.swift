@@ -45,7 +45,8 @@ struct CropControls: View {
                     }.padding(16).frame(width: 280)
                 }
             if let rect = session.cropRect {
-                Text("\(Int(rect.width)) × \(Int(rect.height)) px").monospacedDigit()
+                let pixels = CropGeometry.snapped(rect)
+                Text("\(Int(pixels.width)) × \(Int(pixels.height)) px").monospacedDigit()
             }
             Spacer()
             Button("Cancel") { session.cancelCrop() }.disabled(session.cropRect == nil)

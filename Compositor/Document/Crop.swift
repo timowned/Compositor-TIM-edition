@@ -23,35 +23,24 @@ nonisolated enum CropGeometry {
             && (1...DocumentLimits.maxSideExtent).contains(rect.width) && (1...DocumentLimits.maxSideExtent).contains(rect.height)
             && abs(rect.minX) <= 1_000_000 && abs(rect.minY) <= 1_000_000
     }
-    /// A frame dragged from `start` to `end` — or, `symmetric` (Option), grown out from `start` as its center.
-    static func create(from start: CGPoint, to end: CGPoint, ratio: CGFloat?, symmetric: Bool = false) -> CGRect {
-        var dx = end.x - start.x, dy = end.y - start.y
-        if let ratio {
-            if abs(dx) > abs(dy) * ratio { dy = (dy < 0 ? -1 : 1) * abs(dx) / ratio }
-            else { dx = (dx < 0 ? -1 : 1) * abs(dy) * ratio }
-        }
-        if symmetric {
-            return snapped(CGRect(x: start.x - abs(dx), y: start.y - abs(dy), width: abs(dx) * 2, height: abs(dy) * 2))
-        }
-        return snapped(CGRect(x: min(start.x, start.x + dx), y: min(start.y, start.y + dy), width: abs(dx), height: abs(dy)))
-    }
 }
 
 struct CropDrag {
-    enum Mode { case create, move, resize(Int) }
+    enum Mode { case move, resize(Int) }
     let start: CGPoint
     let original: CGRect
     let mode: Mode
-    /// `symmetric` (Option held) keeps the frame's center fixed: the opposite edges move with the dragged ones.
-    func updated(to point: CGPoint, ratio: CGFloat?, symmetric: Bool = false) -> CGRect {
+    func updated(to point: CGPoint, ratio: CGFloat?, symmetric: Bool = false,
+                 shift: Bool = false, command: Bool = false) -> CGRect {
         switch mode {
-        case .create: return CropGeometry.create(from: start, to: point, ratio: ratio, symmetric: symmetric)
-        case .move: return CropGeometry.snapped(original.offsetBy(dx: point.x - start.x, dy: point.y - start.y))
+        case .move: return original.offsetBy(dx: (point.x - start.x).rounded(), dy: (point.y - start.y).rounded())
         case .resize(let index):
             let transform = LayerTransform(origin: original.origin, size: original.size)
             let drag = TransformDrag(original: transform, start: start, mode: .resize(index))
-            let next = drag.updated(to: point, lockRatio: ratio != nil, shift: false, option: symmetric)
-            return CropGeometry.snapped(CGRect(origin: next.origin, size: next.size))
+            let next = drag.updated(to: point, lockRatio: ratio != nil, shift: shift, option: symmetric,
+                                    command: command, freeTransform: true)
+            let rect = CGRect(origin: next.origin, size: next.size)
+            return ratio != nil || shift ? rect : CropGeometry.snapped(rect)
         }
     }
 }
@@ -73,7 +62,7 @@ nonisolated struct CropSnap {
         return best
     }
 
-    /// Moving the frame snaps its closest edges and keeps its size; creating or resizing snaps only the
+    /// Moving the frame snaps its closest edges and keeps its size; resizing snaps only the
     /// edges on the side being dragged — mirrored about the center when `symmetric`. With a fixed ratio only
     /// moves snap, so the ratio stays exact.
     func apply(_ rect: CGRect, drag: CropDrag, point: CGPoint, ratio: CGFloat?, symmetric: Bool = false) -> CGRect {
@@ -85,9 +74,6 @@ nonisolated struct CropSnap {
                 edges.compactMap { edge in nearest(edge, in: targets).map { $0 - edge } }.min { abs($0) < abs($1) } ?? 0
             }
             return rect.offsetBy(dx: shift([rect.minX, rect.maxX], xs), dy: shift([rect.minY, rect.maxY], ys))
-        case .create:
-            guard ratio == nil else { return rect }
-            horizontal = true; vertical = true
         case .resize(let index):
             guard ratio == nil else { return rect }
             let handle = LayerTransform.handles[index]
@@ -107,8 +93,7 @@ nonisolated struct CropSnap {
         }
         if symmetric {
             // The snapped (dragged) edge sets the half size; the opposite edge mirrors it about the center.
-            var center = CGPoint(x: drag.original.midX, y: drag.original.midY)
-            if case .create = drag.mode { center = drag.start }
+            let center = CGPoint(x: drag.original.midX, y: drag.original.midY)
             if horizontal {
                 let half = point.x >= center.x ? result.maxX - center.x : center.x - result.minX
                 if half >= 0.5 { result.origin.x = center.x - half; result.size.width = half * 2 }
@@ -241,8 +226,10 @@ extension EditorSession {
         if CropGeometry.valid(next) { cropRect = next }
     }
     func commitCrop() async {
-        guard canStartProjectOperation, let rect = cropRect, CropGeometry.valid(rect),
+        guard canStartProjectOperation, let draft = cropRect, CropGeometry.valid(draft),
               let snapshot = projectSnapshot() else { return }
+        let rect = CropGeometry.snapped(draft)
+        guard CropGeometry.valid(rect) else { return }
         isProjectBusy = true
         defer { isProjectBusy = false }
         do {

@@ -41,9 +41,8 @@ struct CropTests {
         #expect(session.cropRect?.size == CGSize(width: 30000, height: 1))
     }
 
-    @Test func dragGeometrySupportsReverseRatioMoveAndEveryHandle() {
-        let rect = CropGeometry.create(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 20, y: 60), ratio: 2)
-        #expect(rect == CGRect(x: 20, y: 60, width: 80, height: 40))
+    @Test func dragGeometrySupportsMoveAndEveryHandle() {
+        let rect = CGRect(x: 20, y: 60, width: 80, height: 40)
         let move = CropDrag(start: CGPoint(x: 40, y: 70), original: rect, mode: .move)
         #expect(move.updated(to: CGPoint(x: 30, y: 40), ratio: nil) == rect.offsetBy(dx: -10, dy: -30))
         for index in 0..<8 {
@@ -56,6 +55,17 @@ struct CropTests {
             #expect(abs(next.width / next.height - 2) < 0.05)
             #expect(next != rect)
         }
+    }
+
+    @Test func cropSideHandleUsesFreeTransformModifiers() {
+        let rect = CGRect(x: 10, y: 20, width: 100, height: 50)
+        let start = CGPoint(x: rect.maxX, y: rect.midY)
+        let drag = CropDrag(start: start, original: rect, mode: .resize(3))
+        let point = CGPoint(x: start.x - 30, y: start.y)
+        #expect(drag.updated(to: point, ratio: nil) == CGRect(x: 10, y: 20, width: 70, height: 50))
+        #expect(drag.updated(to: point, ratio: nil, shift: true) == CGRect(x: 10, y: 27.5, width: 70, height: 35))
+        #expect(drag.updated(to: point, ratio: nil, shift: true, command: true)
+                == CGRect(x: 40, y: 35, width: 40, height: 20))
     }
 
     @Test func cropTranslatesWithoutResamplingAndUndoRestoresBounds() async throws {
@@ -142,11 +152,6 @@ struct CropTests {
         // A fixed ratio only snaps moves, so the ratio stays exact.
         let ratioRect = CGRect(x: 10, y: 10, width: 138, height: 69)
         #expect(snap.apply(ratioRect, drag: resize, point: CGPoint(x: 148, y: 79), ratio: 2) == ratioRect)
-        // Creating snaps the dragged corner, not the anchor (even though the anchor sits near a target).
-        let create = CropDrag(start: CGPoint(x: 52, y: 18), original: .zero, mode: .create)
-        let dragged = CGPoint(x: 147, y: 77)
-        #expect(snap.apply(create.updated(to: dragged, ratio: nil), drag: create, point: dragged, ratio: nil)
-                == CGRect(x: 52, y: 18, width: 98, height: 62))
     }
 
     @Test func snapTargetsAreTheCanvasAndLayerBounds() throws {
@@ -183,19 +188,38 @@ struct CropTests {
         view.synchronizeDisplay()
         view.displayIfNeeded()
         #expect(view.subviews.allSatisfy { $0.wantsLayer }, "every overlay draws into its own layer")
-        func event(_ type: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: p.x, y: view.bounds.height - p.y), modifierFlags: [],
+        func event(_ type: NSEvent.EventType, _ p: CGPoint, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: p.x, y: view.bounds.height - p.y), modifierFlags: flags,
                 timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
-        view.mouseDown(with: try event(.leftMouseDown, CGPoint(x: 150, y: 120)))
+        let documentSize = try #require(session.document?.size)
+        let initial = try #require(session.cropRect)
+        let center = session.viewport.viewPoint(from: CGPoint(x: initial.midX, y: initial.midY), documentSize: documentSize)
+        let outside = session.viewport.viewPoint(from: CGPoint(x: initial.maxX + 80, y: initial.midY), documentSize: documentSize)
+        let draggedTo = CGPoint(x: center.x - 20, y: center.y - 20)
+        for start in [center, outside] {
+            view.mouseDown(with: try event(.leftMouseDown, start))
+            view.mouseDragged(with: try event(.leftMouseDragged, draggedTo))
+            view.mouseUp(with: try event(.leftMouseUp, draggedTo))
+            #expect(session.cropRect == initial)
+        }
+
+        let right = session.viewport.viewPoint(from: CGPoint(x: initial.maxX, y: initial.midY), documentSize: documentSize)
+        view.mouseDown(with: try event(.leftMouseDown, right))
+        let pointsPerPixel = session.viewport.pointsPerPixel
         var canvasRedraws = 0
         for step in 0..<10 {
             view.needsDisplay = false
-            view.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: 170 + CGFloat(step) * 10, y: 140 + CGFloat(step) * 8)))
+            view.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: right.x - (20 + CGFloat(step) * 10) * pointsPerPixel, y: right.y)))
             if view.needsDisplay { canvasRedraws += 1 }
         }
-        view.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 260, y: 212)))
-        #expect(session.cropRect != nil)
+        #expect(session.cropRect?.width == initial.width - 110)
+        let end = CGPoint(x: right.x - 100 * pointsPerPixel, y: right.y)
+        view.mouseDragged(with: try event(.leftMouseDragged, end, flags: [.shift]))
+        #expect(session.cropRect == CGRect(x: 0, y: 37.5, width: 700, height: 525))
+        view.mouseDragged(with: try event(.leftMouseDragged, end, flags: [.shift, .command]))
+        #expect(session.cropRect == CGRect(x: 100, y: 75, width: 600, height: 450))
+        view.mouseUp(with: try event(.leftMouseUp, end))
         let layers = view.subviews.map { "\(type(of: $0)) layer \($0.layer != nil)" }.joined(separator: ", ")
         #expect(canvasRedraws == 0, "the canvas redrew on \(canvasRedraws) of 10 crop drag steps; canvas layer \(view.layer != nil); \(layers)")
     }
