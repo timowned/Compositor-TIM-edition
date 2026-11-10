@@ -681,7 +681,10 @@ final class EditorSession {
         snapGuides = ([], [])
         blendPreview = nil
         finishOpacityEdit()
-        guard let edit = transformEdit else { return }
+        guard var edit = transformEdit else { return }
+        if edit.corners == DistortWarp.corners(of: edit.draft) {
+            edit.corners = nil
+        }
         defer {
             if transformDuplicate != nil { transformDuplicate = nil; endEdit() }
         }

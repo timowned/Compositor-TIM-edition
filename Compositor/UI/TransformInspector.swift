@@ -17,6 +17,12 @@ struct TransformInspector: View {
               .accessibilityIdentifier("transformAutoSelect")
           Toggle("Show Controls", isOn: $session.showsTransformControls)
               .help("Show the transform box and handles (⌘H). When hidden, drag anywhere to move the layer.")
+          if let edit = session.transformEdit, edit.persistent {
+              Button("Distort") { session.beginDistort() }
+                  .disabled(edit.corners != nil)
+                  .help("Drag each corner independently to reshape the layer.")
+                  .accessibilityIdentifier("distortTransform")
+          }
           ScrollView(.horizontal) {
             HStack(spacing: 12) {
             HStack(spacing: 12) {

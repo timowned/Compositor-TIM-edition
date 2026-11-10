@@ -67,6 +67,41 @@ struct TransformPressTests {
         }
     }
 
+    @Test func transformContextMenuEnablesIndependentCornerDragging() throws {
+        let (session, view, window) = try makeCanvas()
+        session.transformCommand()
+        let before = try #require(session.transformEdit?.draft)
+        let original = DistortWarp.corners(of: before)
+        let menuEvent = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try #require(view.menu(for: menuEvent))
+        let index = menu.indexOfItem(withTitle: "Distort")
+        try #require(index >= 0)
+        menu.performActionForItem(at: index)
+        #expect(session.transformEdit?.corners == original)
+
+        let moved = CGPoint(x: original[0].x - 17, y: original[0].y + 24)
+        try drag(session, view, in: window, from: original[0], to: moved)
+        let result = try #require(session.transformEdit?.corners)
+        #expect(near(result[0], moved))
+        #expect(Array(result.dropFirst()) == Array(original.dropFirst()))
+        #expect(session.activeLayer?.transform == before)
+        session.cancelTransform()
+        #expect(session.activeLayer?.transform == before)
+    }
+
+    @Test func enteringDistortWithoutDraggingPreservesOriginalPixels() throws {
+        let (session, _, _) = try makeCanvas()
+        let before = try #require(session.activeLayer?.asset?.image)
+        let undoCount = session.history.undoCount
+        session.transformCommand()
+        session.beginDistort()
+        session.commitTransform()
+        #expect(session.activeLayer?.asset?.image === before)
+        #expect(session.history.undoCount == undoCount)
+    }
+
     @Test func draggingOutsideTheLayerMovesIt() throws {
         let (session, view, window) = try makeCanvas()
         try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: .control)

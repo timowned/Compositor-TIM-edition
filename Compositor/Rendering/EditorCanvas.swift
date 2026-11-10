@@ -1835,7 +1835,29 @@ final class CanvasView: NSView {
     /// Right-drag with a brush tool: left and right resize the brush from its size at the press, or with Shift
     /// change its hardness. The brush circle stays where the press was.
     private var brushTipDrag: (start: CGPoint, diameter: CGFloat, hardness: CGFloat, hardnessShown: Bool)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard session.tool == .move, let edit = session.transformEdit, edit.persistent else {
+            return super.menu(for: event)
+        }
+        let menu = NSMenu()
+        let distort = menu.addItem(withTitle: "Distort", action: #selector(activateDistort), keyEquivalent: "")
+        distort.target = self
+        distort.state = edit.corners == nil ? .off : .on
+        return menu
+    }
+
+    @objc private func activateDistort() {
+        guard session.transformEdit?.persistent == true else { return }
+        session.beginDistort()
+        synchronizeDisplay()
+        window?.invalidateCursorRects(for: self)
+    }
+
     override func rightMouseDown(with event: NSEvent) {
+        if session.tool == .move, session.transformEdit?.persistent == true, let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
         guard session.tool.isBrushTool, session.brushStroke == nil, session.warpStroke == nil, !spaceHeld else {
             super.rightMouseDown(with: event); return
         }
