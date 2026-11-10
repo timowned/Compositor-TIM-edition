@@ -2160,13 +2160,12 @@ final class CanvasView: NSView {
                 needsDisplay = true
             } else {
                 let shift = event.modifierFlags.contains(.shift), option = event.modifierFlags.contains(.option)
-                let freeTransform = session.transformEdit?.persistent == true
                 let command = event.modifierFlags.contains(.command)
                 let lockRatio = session.locksTransformRatio
-                let proportional = TransformDrag.preservesRatio(lockRatio: lockRatio, shift: shift, freeTransform: freeTransform)
+                let proportional = lockRatio || shift
                 func resizedTransform(at point: CGPoint) -> LayerTransform {
                     drag.updated(to: point, lockRatio: lockRatio, shift: shift, option: option,
-                                 command: command, freeTransform: freeTransform)
+                                 command: command)
                 }
                 let moving = session.transformEdit?.group.map { Set($0.originals.keys) }
                     ?? Set([session.transformEdit?.layerID].compactMap { $0 })
@@ -2183,7 +2182,7 @@ final class CanvasView: NSView {
                 var draft = resizedTransform(at: target)
                 // Independent rounding would shift the anchor and change the aspect ratio.
                 switch drag.mode {
-                case .resize where freeTransform && proportional: break
+                case .resize where proportional: break
                 default: draft = draft.rounded()
                 }
                 if case .move = drag.mode, !event.modifierFlags.contains(.control) {
@@ -2806,8 +2805,7 @@ final class CanvasView: NSView {
 
     private func usesDistortHandles(_ modifiers: NSEvent.ModifierFlags) -> Bool {
         session.transformEdit?.corners != nil
-            || (modifiers.contains(.command)
-                && !(session.transformEdit?.persistent == true && modifiers.contains(.shift)))
+            || (modifiers.contains(.command) && !modifiers.contains(.shift))
     }
 
     private func beginTransformDrag(at point: CGPoint, modifiers: NSEvent.ModifierFlags) {

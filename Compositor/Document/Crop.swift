@@ -38,7 +38,7 @@ struct CropDrag {
             let transform = LayerTransform(origin: original.origin, size: original.size)
             let drag = TransformDrag(original: transform, start: start, mode: .resize(index))
             let next = drag.updated(to: point, lockRatio: ratio != nil, shift: shift, option: symmetric,
-                                    command: command, freeTransform: true)
+                                    command: command)
             let rect = CGRect(origin: next.origin, size: next.size)
             return ratio != nil || shift ? rect : CropGeometry.snapped(rect)
         }

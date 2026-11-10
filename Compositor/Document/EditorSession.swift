@@ -338,7 +338,7 @@ final class EditorSession {
     @ObservationIgnored var maskDistortPreviewCache: MaskDistortPreviewCache?
     /// The last rounded rectangle drawn for a transform in progress, by layer, with the size it was drawn at.
     @ObservationIgnored var shapeTransformPreviewCache: [UUID: (size: CGSize, image: CGImage)] = [:]
-    private var locksMoveTransformRatio = true
+    private var locksMoveTransformRatio = false
     var locksTransformRatio: Bool {
         get { transformEdit?.persistent == true ? transformEdit?.locksRatio == true : locksMoveTransformRatio }
         set {

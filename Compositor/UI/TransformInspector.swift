@@ -24,15 +24,10 @@ struct TransformInspector: View {
                 field("Y", value: value.origin.y) { $0.origin.y = $1 }.fixedSize()
                 TransformValueField(label: "W", fieldWidth: Self.longField, value: value.size.width, range: 1...30_000, finish: finish) { resize($0, width: true) }.fixedSize()
                 TransformValueField(label: "H", fieldWidth: Self.longField, value: value.size.height, range: 1...30_000, finish: finish) { resize($0, width: false) }.fixedSize()
-                let freeTransform = session.transformEdit?.persistent == true
-                let shift = held.contains(.shift)
-                Toggle(isOn: Binding(get: {
-                    TransformDrag.preservesRatio(lockRatio: session.locksTransformRatio, shift: shift,
-                                                 freeTransform: freeTransform)
-                }, set: { session.locksTransformRatio = freeTransform ? $0 : $0 != shift })) { Image(systemName: "link") }
+                Toggle(isOn: Binding(get: { session.locksTransformRatio || held.contains(.shift) },
+                                     set: { session.locksTransformRatio = $0 })) { Image(systemName: "link") }
                     .toggleStyle(.button)
-                    .help(freeTransform ? "Lock aspect ratio. Hold Shift to keep proportions, or Shift-Command to resize from the center."
-                          : "Lock aspect ratio. Hold Shift while dragging a handle to turn it the other way.")
+                    .help("Lock aspect ratio. Hold Shift to keep proportions, or Shift-Command to resize from the center.")
                 TransformValueField(label: "Scale", suffix: "%", fieldWidth: Self.shortField, value: value.scalePercent(pixelSize: pixelSize), range: 0.1...30_000, finish: finish) { number in
                     change { value in
                         guard number > 0 else { return }

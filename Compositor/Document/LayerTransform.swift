@@ -151,12 +151,8 @@ struct TransformDrag {
         return result
     }
 
-    static func preservesRatio(lockRatio: Bool, shift: Bool, freeTransform: Bool) -> Bool {
-        freeTransform ? lockRatio || shift : lockRatio != shift
-    }
-
     func updated(to point: CGPoint, lockRatio: Bool, shift: Bool, option: Bool = false,
-                 command: Bool = false, freeTransform: Bool = false) -> LayerTransform {
+                 command: Bool = false) -> LayerTransform {
         var result = original
         switch mode {
         case .distort: break
@@ -175,7 +171,7 @@ struct TransformDrag {
             if shift { result.rotation = (result.rotation / 15).rounded() * 15 }
         case .resize(let index):
             let handle = LayerTransform.handles[index]
-            let centered = option || (freeTransform && shift && command)
+            let centered = option || (shift && command)
             let anchorUnit = centered ? CGPoint(x: 0.5, y: 0.5) : CGPoint(x: 1 - handle.x, y: 1 - handle.y)
             let anchor = original.point(anchorUnit)
             // Use the initial handle plus pointer delta to avoid a jump on grab.
@@ -194,7 +190,7 @@ struct TransformDrag {
             let mirroredX = rawWidth < 0, mirroredY = rawHeight < 0
             var width = max(1, abs(rawWidth))
             var height = max(1, abs(rawHeight))
-            if Self.preservesRatio(lockRatio: lockRatio, shift: shift, freeTransform: freeTransform) {
+            if lockRatio || shift {
                 let factor: CGFloat
                 if sx == 0 { factor = height / original.size.height }
                 else if sy == 0 { factor = width / original.size.width }

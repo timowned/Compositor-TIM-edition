@@ -172,7 +172,8 @@ struct TransformTests {
         let session = EditorSession()
         session.createDocument(width: 200, height: 100)
         try insertPaintedLayer(into: session)
-        #expect(session.locksTransformRatio)
+        #expect(!session.locksTransformRatio)
+        session.locksTransformRatio = true
         session.transformCommand()
         #expect(session.transformEdit?.persistent == true)
         #expect(!session.locksTransformRatio)
@@ -194,16 +195,16 @@ struct TransformTests {
             let target = CGPoint(x: start.x + (start.x - original.center.x) / 3,
                                  y: start.y + (start.y - original.center.y) / 3)
             let drag = TransformDrag(original: original, start: start, mode: .resize(index))
-            let free = drag.updated(to: target, lockRatio: false, shift: false, freeTransform: true)
+            let free = drag.updated(to: target, lockRatio: false, shift: false)
             if handle.x == 0.5 { #expect(free.size.width == original.size.width) }
             if handle.y == 0.5 { #expect(free.size.height == original.size.height) }
 
-            let proportional = drag.updated(to: target, lockRatio: false, shift: true, freeTransform: true)
+            let proportional = drag.updated(to: target, lockRatio: false, shift: true)
             #expect(abs(proportional.size.width / proportional.size.height - 2) < 0.0001)
             #expect(near(proportional.point(opposite), original.point(opposite)))
 
             let centered = drag.updated(to: target, lockRatio: false, shift: true,
-                                        command: true, freeTransform: true)
+                                        command: true)
             #expect(abs(centered.size.width / centered.size.height - 2) < 0.0001)
             #expect(near(centered.center, original.center))
             #expect(centered.size.width > proportional.size.width)
@@ -222,8 +223,8 @@ struct TransformTests {
         let snapped = rotate.updated(to: CGPoint(x: 99, y: 45), lockRatio: true, shift: true)
         #expect(snapped.rotation.truncatingRemainder(dividingBy: 15) == 0)
         let resize = TransformDrag(original: original, start: CGPoint(x: 100, y: 50), mode: .resize(4))
-        let free = resize.updated(to: CGPoint(x: 150, y: 50), lockRatio: true, shift: true)
-        #expect(free.size == CGSize(width: 150, height: 50))
+        let locked = resize.updated(to: CGPoint(x: 150, y: 50), lockRatio: true, shift: false)
+        #expect(resize.updated(to: CGPoint(x: 150, y: 50), lockRatio: true, shift: true) == locked)
     }
 
     @Test func documentMappingAndRotatedHitTesting() {
