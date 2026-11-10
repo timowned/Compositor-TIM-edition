@@ -118,11 +118,13 @@ nonisolated enum BrushRaster {
         context.fill(bounds)
         context.restoreGState()
     }
-    /// Soft-brush falloff across the region between the hardness radius and the rim:
-    /// a normalized Gaussian that fades across the whole radius and reaches zero at the rim.
-    static func falloff(_ u: CGFloat) -> CGFloat {
-        let k: CGFloat = 2.5
-        return max(0, (exp(-k * u * u) - exp(-k)) / (1 - exp(-k)))
+    /// At 0% hardness the Gaussian decays three times as fast as the base curve.
+    static func falloffDecay(hardness: CGFloat) -> CGFloat { 2.5 * (3 - 2 * hardness) }
+
+    /// Normalized to full coverage at the hardness radius and zero at the rim.
+    static func falloff(_ u: CGFloat, decay: CGFloat) -> CGFloat {
+        let rim = exp(-decay)
+        return max(0, (exp(-decay * u * u) - rim) / (1 - rim))
     }
     static func pixelToDocument(_ transform: LayerTransform, width: Int, height: Int) -> CGAffineTransform {
         CGAffineTransform(translationX: transform.center.x, y: transform.center.y)
@@ -258,7 +260,8 @@ final class BrushStroke {
         paintColor = CGColor(colorSpace: space, components: components)!
         let steps = 24
         let locations = (0...steps).map { CGFloat($0) / CGFloat(steps) }
-        let levels: [CGFloat] = locations.flatMap { [BrushRaster.falloff($0), CGFloat(1)] }
+        let decay = BrushRaster.falloffDecay(hardness: settings.hardness)
+        let levels: [CGFloat] = locations.flatMap { [BrushRaster.falloff($0, decay: decay), CGFloat(1)] }
         falloff = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: levels, locations: locations, count: locations.count)
         source = mask ? layer.mask?.asset.image : layer.asset?.image
         let scaleX = hypot(pixelToDocument.a, pixelToDocument.b)

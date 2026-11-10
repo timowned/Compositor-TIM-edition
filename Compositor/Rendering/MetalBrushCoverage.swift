@@ -54,11 +54,12 @@ final class MetalBrushCoverage {
         }), let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else { throw ExportError.render }
         encoder.setComputePipelineState(pipeline)
         encoder.setBuffer(buffer, offset: 0, index: 3)
+        let decay = Float(BrushRaster.falloffDecay(hardness: settings.hardness))
         for (tile, rect, _) in tiles {
             let origin = rect.origin.applying(mapping)
             var uniforms = Uniforms(
                 mapping: SIMD4(Float(mapping.a), Float(mapping.b), Float(mapping.c), Float(mapping.d)),
-                geometry: SIMD4(Float(origin.x), Float(origin.y), Float(settings.diameter / 2), Float(settings.hardness)),
+                geometry: SIMD4(Float(origin.x), Float(origin.y), decay, Float(settings.hardness)),
                 canvas: SIMD4(Float(canvas.width), Float(canvas.height), Float(max(0.001, min(hypot(mapping.a, mapping.b), hypot(mapping.c, mapping.d)))), Float(max(0.25, settings.diameter * BrushStroke.spacingFraction(settings.hardness)))),
                 counts: SIMD4(UInt32(rect.width), UInt32(rect.height), UInt32(settled.count), UInt32(segments.count)),
                 options: SIMD4(tile.cap == nil ? 0 : 1, 0, 0, 0))
@@ -88,7 +89,7 @@ using namespace metal;
 
 struct BrushUniforms {
     float4 mapping; // a, b, c, d
-    float4 geometry; // document origin of tile, radius, hardness
+    float4 geometry; // document origin of tile, falloff decay, hardness
     float4 canvas; // width, height, antialias width, deposition spacing
     uint4 counts; // tile width, height, committed segment count, total segment count
     uint4 options; // whether `cap` holds the firmest press per pixel
@@ -118,7 +119,9 @@ float brushCoverage(float distanceSquared, float radius, constant BrushUniforms 
     }
     if (radius <= 0.0f) return 0.0f;
     float t = clamp((distance / radius - u.geometry.w) / (1.0f - u.geometry.w), 0.0f, 1.0f);
-    return max(0.0f, (exp(-2.5f * t * t) - exp(-2.5f)) / (1.0f - exp(-2.5f)));
+    float decay = u.geometry.z;
+    float rim = exp(-decay);
+    return max(0.0f, (exp(-decay * t * t) - rim) / (1.0f - rim));
 }
 
 // A hard tip's coverage from one segment, at the radius and strength of its nearest point.
