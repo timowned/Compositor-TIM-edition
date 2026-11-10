@@ -1,6 +1,19 @@
 import AppKit
 import SwiftUI
 
+private final class LayerRowView: NSTableRowView {
+    var isFolderRow = false {
+        didSet { if oldValue != isFolderRow { needsDisplay = true } }
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard isFolderRow else { return }
+        NSColor.black.withAlphaComponent(0.10).setFill()
+        dirtyRect.fill(using: .sourceOver)
+    }
+}
+
 /// Native mouse-down selection and drag tracking, without a double-click delay.
 struct NativeLayerList: NSViewRepresentable {
     let session: EditorSession
@@ -103,10 +116,13 @@ struct NativeLayerList: NSViewRepresentable {
             if selectionChanged, let id = activeLayerID, let row = next.firstIndex(where: { $0.id == id }) {
                 table.scrollRowToVisible(row)
             }
-            // Border-only updates: selecting a target never rebuilds thumbnails or canvas pixels.
+            // Refresh row appearance without rebuilding thumbnails or canvas pixels.
             let visible = table.rows(in: table.visibleRect)
             if visible.location != NSNotFound {
                 for row in visible.location..<min(next.count, NSMaxRange(visible)) {
+                    if let rowView = table.rowView(atRow: row, makeIfNecessary: false) as? LayerRowView {
+                        updateRowBackground(rowView, for: next[row])
+                    }
                     (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? LayerCell)?.updateTarget()
                 }
             }
@@ -391,6 +407,16 @@ struct NativeLayerList: NSViewRepresentable {
 
         @objc func toggleVisibilityAction(_ sender: Any?) {
             session.toggleSelectedLayersVisibility()
+        }
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let view = LayerRowView()
+            updateRowBackground(view, for: rows[row])
+            return view
+        }
+
+        private func updateRowBackground(_ rowView: LayerRowView, for layer: ImageLayer) {
+            rowView.isFolderRow = layer.isGroup || layer.parentID != nil
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -973,6 +999,8 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     private let clippingIndicator = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let dimensions = NSTextField(labelWithString: "")
+    private var nameTop: NSLayoutConstraint!
+    private var nameCentered: NSLayoutConstraint!
     private var layerID: UUID?
     private weak var session: EditorSession?
 
@@ -1056,6 +1084,8 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         ])
         eyeLeading = eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
         indentation = disclosure.leadingAnchor.constraint(equalTo: eye.trailingAnchor)
+        nameTop = nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9)
+        nameCentered = nameLabel.centerYAnchor.constraint(equalTo: eye.centerYAnchor)
         let clippingGap = NSLayoutGuide()
         addLayoutGuide(clippingGap)
         addLayoutGuide(thumbnailSlot)
@@ -1100,7 +1130,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             disabledMaskMark.centerYAnchor.constraint(equalTo: maskThumbnail.centerYAnchor),
             nameLabel.leadingAnchor.constraint(equalTo: maskSlot.trailingAnchor, constant: 5),
             nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            nameTop,
             dimensions.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             dimensions.trailingAnchor.constraint(lessThanOrEqualTo: nameLabel.trailingAnchor),
             dimensions.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 3),
@@ -1125,7 +1155,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
                                      enabled: layer.effects?.isEnabled(kind) == true,
                                      // The same step in as the row above them, so a clipped layer's effects sit
                                      // under its name rather than out to the left of it.
-                                     indent: CGFloat(min(depth, 8)) * 24 + (layer.maskSourceID == nil ? 0 : 24))
+                                     indent: CGFloat(min(depth, 8)) * 24 + (depth > 0 || layer.maskSourceID != nil ? 24 : 0))
             effectRows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: effectRows.widthAnchor).isActive = true
             return row
@@ -1149,10 +1179,9 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         }
         // A folder steps its contents in by the same distance a clipping mask does; the two add up.
         let folderIndent = CGFloat(min(depth, 8)) * 24
-        let clipped = layer.maskSourceID != nil
-        // Indent the entire clipped row's icon group, rather than stretching the gap inside it.
-        eyeLeading.constant = 8 + (clipped ? folderIndent : 0)
-        indentation.constant = clipped ? 24 : folderIndent
+        // All children reserve the clipping arrow's space so their thumbnails line up.
+        eyeLeading.constant = 8 + folderIndent
+        indentation.constant = depth > 0 || layer.maskSourceID != nil ? 24 : 0
         disclosure.isHidden = !layer.isGroup
         // The 16 pt disclosure and the folder glyph's inset make a positive visible gap even
         // with a -2 pt slot gap. Grow that visible gap by 40%, keeping each hierarchy's 24 pt step.
@@ -1211,7 +1240,15 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         // A reused cell must not carry another row's half-finished rename.
         if renaming, layerID != layer.id { restoreLabel() }
         if !renaming { nameLabel.stringValue = layer.name }
-        dimensions.stringValue = layer.liveText != nil ? "Text · Double-click to edit" : layer.adjustment != nil ? "Adjustment · Double-click to edit" : layer.isGroup ? "Folder" : layer.sizeLabel
+        dimensions.stringValue = layer.liveText != nil ? "Text · Double-click to edit" : layer.adjustment != nil ? "Adjustment · Double-click to edit" : layer.isGroup ? "" : layer.sizeLabel
+        dimensions.isHidden = layer.isGroup
+        if layer.isGroup {
+            nameTop.isActive = false
+            nameCentered.isActive = true
+        } else {
+            nameCentered.isActive = false
+            nameTop.isActive = true
+        }
         depthTag.text = layer.depthLabel ?? ""
         depthTag.toolTip = layer.gifAnimation != nil ? "Animated GIF: select it to show its frames under the canvas"
             : layer.asset?.isHDR == true ? "HDR layer: keeps light brighter than white, shown as white"
@@ -1348,10 +1385,10 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     /// 15.5 pt instead of 18). Drawn into a 36 pt template image (the thumbnail's size), which the button
     /// shows 1:1 and still tints; 1.21× the symbol's natural size lands the glyph there.
     private static var adjustmentIcons: [String: NSImage] = [:]
-    /// The folder symbol at 80% of the size it would fill the thumbnail slot with.
+    /// The folder symbol is scaled within its fixed thumbnail slot.
     private static let folderIcon: NSImage? = {
         guard let symbol = NSImage(systemSymbolName: "folder", accessibilityDescription: "Folder") else { return nil }
-        let fit = 36 * 0.8 / max(symbol.size.width, symbol.size.height)
+        let fit = 36 * 0.8 * 0.85 / max(symbol.size.width, symbol.size.height)
         let size = NSSize(width: symbol.size.width * fit, height: symbol.size.height * fit)
         let icon = NSImage(size: NSSize(width: 36, height: 36), flipped: false) { bounds in
             symbol.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height))
