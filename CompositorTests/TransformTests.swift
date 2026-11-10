@@ -168,6 +168,48 @@ struct TransformTests {
         }
     }
 
+    @Test func transformCommandStartsUnlockedEachTime() throws {
+        let session = EditorSession()
+        session.createDocument(width: 200, height: 100)
+        try insertPaintedLayer(into: session)
+        #expect(session.locksTransformRatio)
+        session.transformCommand()
+        #expect(session.transformEdit?.persistent == true)
+        #expect(!session.locksTransformRatio)
+        session.locksTransformRatio = true
+        #expect(session.locksTransformRatio)
+        session.cancelTransform()
+        #expect(session.locksTransformRatio)
+        session.transformCommand()
+        #expect(!session.locksTransformRatio)
+    }
+
+    @Test func freeTransformResizeModifiersWorkAtEveryHandle() {
+        let original = LayerTransform(origin: CGPoint(x: 31, y: -19),
+                                      size: CGSize(width: 200, height: 100), rotation: 37)
+        for index in LayerTransform.handles.indices {
+            let handle = LayerTransform.handles[index]
+            let opposite = CGPoint(x: 1 - handle.x, y: 1 - handle.y)
+            let start = original.point(handle)
+            let target = CGPoint(x: start.x + (start.x - original.center.x) / 3,
+                                 y: start.y + (start.y - original.center.y) / 3)
+            let drag = TransformDrag(original: original, start: start, mode: .resize(index))
+            let free = drag.updated(to: target, lockRatio: false, shift: false, freeTransform: true)
+            if handle.x == 0.5 { #expect(free.size.width == original.size.width) }
+            if handle.y == 0.5 { #expect(free.size.height == original.size.height) }
+
+            let proportional = drag.updated(to: target, lockRatio: false, shift: true, freeTransform: true)
+            #expect(abs(proportional.size.width / proportional.size.height - 2) < 0.0001)
+            #expect(near(proportional.point(opposite), original.point(opposite)))
+
+            let centered = drag.updated(to: target, lockRatio: false, shift: true,
+                                        command: true, freeTransform: true)
+            #expect(abs(centered.size.width / centered.size.height - 2) < 0.0001)
+            #expect(near(centered.center, original.center))
+            #expect(centered.size.width > proportional.size.width)
+        }
+    }
+
     @Test func moveRotateAndShiftConstraints() {
         let original = LayerTransform(origin: .zero, size: CGSize(width: 100, height: 50))
         let move = TransformDrag(original: original, start: CGPoint(x: 40, y: 20), mode: .move)

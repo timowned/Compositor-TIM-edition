@@ -1774,7 +1774,7 @@ final class CanvasView: NSView {
             switch hit {
             case .resize(let index):
                 // Distorting (Cmd held, or already distorted) moves corners freely: the white arrow says so.
-                let distorting = session.transformEdit?.corners != nil || flags.contains(.command)
+                let distorting = usesDistortHandles(flags)
                 return distorting ? Self.distortCursor : geometry.resizeCursor(for: index)
             case .rotate: return Self.rotationCursor
             case .move: return duplicate ? Self.duplicateCursor : Self.moveCursor
@@ -2160,6 +2160,14 @@ final class CanvasView: NSView {
                 needsDisplay = true
             } else {
                 let shift = event.modifierFlags.contains(.shift), option = event.modifierFlags.contains(.option)
+                let freeTransform = session.transformEdit?.persistent == true
+                let command = event.modifierFlags.contains(.command)
+                let lockRatio = session.locksTransformRatio
+                let proportional = TransformDrag.preservesRatio(lockRatio: lockRatio, shift: shift, freeTransform: freeTransform)
+                func resizedTransform(at point: CGPoint) -> LayerTransform {
+                    drag.updated(to: point, lockRatio: lockRatio, shift: shift, option: option,
+                                 command: command, freeTransform: freeTransform)
+                }
                 let moving = session.transformEdit?.group.map { Set($0.originals.keys) }
                     ?? Set([session.transformEdit?.layerID].compactMap { $0 })
                 let tolerance = TransformSnap.distance / max(session.viewport.pointsPerPixel, 0.0001)
@@ -2167,13 +2175,17 @@ final class CanvasView: NSView {
                 // rotating is left alone. Control drags freely.
                 var target = pixel
                 if case .resize = drag.mode, !event.modifierFlags.contains(.control) {
-                    target = session.snappedResizePoint(pixel, drag: drag, proportional: session.locksTransformRatio != shift,
+                    target = session.snappedResizePoint(pixel, drag: drag, proportional: proportional,
                                                         moving: moving, tolerance: tolerance) {
-                        drag.updated(to: $0, lockRatio: session.locksTransformRatio, shift: shift, option: option)
+                        resizedTransform(at: $0)
                     }
                 }
-                // Dragging, scaling and rotating land on whole pixels and whole degrees; typed values stay exact.
-                var draft = drag.updated(to: target, lockRatio: session.locksTransformRatio, shift: shift, option: option).rounded()
+                var draft = resizedTransform(at: target)
+                // Independent rounding would shift the anchor and change the aspect ratio.
+                switch drag.mode {
+                case .resize where freeTransform && proportional: break
+                default: draft = draft.rounded()
+                }
                 if case .move = drag.mode, !event.modifierFlags.contains(.control) {
                     draft = session.snappedMove(draft, moving: moving, tolerance: tolerance)
                 }
@@ -2790,6 +2802,12 @@ final class CanvasView: NSView {
         return Double(axis == .vertical ? pixel.x : pixel.y)
     }
 
+    private func usesDistortHandles(_ modifiers: NSEvent.ModifierFlags) -> Bool {
+        session.transformEdit?.corners != nil
+            || (modifiers.contains(.command)
+                && !(session.transformEdit?.persistent == true && modifiers.contains(.shift)))
+    }
+
     private func beginTransformDrag(at point: CGPoint, modifiers: NSEvent.ModifierFlags) {
         guard session.canEditLayers || session.transformEdit != nil, let document = session.document else { return }
         let pixel = session.viewport.documentPoint(from: point, documentSize: document.size)
@@ -2811,7 +2829,7 @@ final class CanvasView: NSView {
         if session.transformEdit?.fromFields == true { session.commitTransform() }
         if session.transformEdit == nil { session.beginTransform(persistent: false) }
         // Cmd-dragging a handle distorts, as in Photoshop; once distorted, handles keep distorting.
-        if case .resize(let index) = mode, modifiers.contains(.command) || session.transformEdit?.corners != nil {
+        if case .resize(let index) = mode, usesDistortHandles(modifiers) {
             session.beginDistort()
             if session.transformEdit?.corners != nil { mode = .distort(index) }
         }

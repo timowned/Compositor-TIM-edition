@@ -338,7 +338,14 @@ final class EditorSession {
     @ObservationIgnored var maskDistortPreviewCache: MaskDistortPreviewCache?
     /// The last rounded rectangle drawn for a transform in progress, by layer, with the size it was drawn at.
     @ObservationIgnored var shapeTransformPreviewCache: [UUID: (size: CGSize, image: CGImage)] = [:]
-    var locksTransformRatio = true
+    private var locksMoveTransformRatio = true
+    var locksTransformRatio: Bool {
+        get { transformEdit?.persistent == true ? transformEdit?.locksRatio == true : locksMoveTransformRatio }
+        set {
+            if transformEdit?.persistent == true { transformEdit?.locksRatio = newValue }
+            else { locksMoveTransformRatio = newValue }
+        }
+    }
     /// Off by default: a Move-tool press drags the active layer; hold Cmd (or turn this on) to pick the layer under the pointer.
     var transformAutoSelect = ToolDefaults.bool("autoSelect", false) { didSet { ToolDefaults.set(transformAutoSelect, "autoSelect") } }
     /// The Move tool's transform box and handles (⌘H). Hidden, a drag anywhere just moves the layer;

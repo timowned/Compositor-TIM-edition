@@ -264,7 +264,8 @@ extension EditorSession {
     func beginDistort() {
         guard let edit = transformEdit, edit.corners == nil, edit.draft.isValid else { return }
         transformEdit = TransformEdit(layerID: edit.layerID, draft: edit.draft, persistent: true, floating: edit.floating,
-                                      corners: DistortWarp.corners(of: edit.draft), mask: edit.mask, group: edit.group)
+                                      corners: DistortWarp.corners(of: edit.draft), mask: edit.mask, group: edit.group,
+                                      locksRatio: locksTransformRatio)
     }
 
     /// Moves the distortion's corners; a twisted or collapsed shape is ignored.

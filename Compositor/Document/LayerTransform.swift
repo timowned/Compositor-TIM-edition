@@ -121,6 +121,7 @@ struct TransformEdit {
     /// Opened by the Move bar's fields, for a value being typed or dragged: applied, one undo step, once they're done
     /// with it — the drag let go, or the field left.
     var fromFields = false
+    var locksRatio = false
 }
 
 struct TransformDrag {
@@ -150,7 +151,12 @@ struct TransformDrag {
         return result
     }
 
-    func updated(to point: CGPoint, lockRatio: Bool, shift: Bool, option: Bool = false) -> LayerTransform {
+    static func preservesRatio(lockRatio: Bool, shift: Bool, freeTransform: Bool) -> Bool {
+        freeTransform ? lockRatio || shift : lockRatio != shift
+    }
+
+    func updated(to point: CGPoint, lockRatio: Bool, shift: Bool, option: Bool = false,
+                 command: Bool = false, freeTransform: Bool = false) -> LayerTransform {
         var result = original
         switch mode {
         case .distort: break
@@ -169,14 +175,15 @@ struct TransformDrag {
             if shift { result.rotation = (result.rotation / 15).rounded() * 15 }
         case .resize(let index):
             let handle = LayerTransform.handles[index]
-            let anchorUnit = option ? CGPoint(x: 0.5, y: 0.5) : CGPoint(x: 1 - handle.x, y: 1 - handle.y)
+            let centered = option || (freeTransform && shift && command)
+            let anchorUnit = centered ? CGPoint(x: 0.5, y: 0.5) : CGPoint(x: 1 - handle.x, y: 1 - handle.y)
             let anchor = original.point(anchorUnit)
             // Use the initial handle plus pointer delta to avoid a jump on grab.
             let initialHandle = original.point(handle)
             let dx = initialHandle.x + point.x - start.x - anchor.x
             let dy = initialHandle.y + point.y - start.y - anchor.y
             // Center-to-handle distances cover half the size on each axis.
-            let span: CGFloat = option ? 2 : 1
+            let span: CGFloat = centered ? 2 : 1
             let localX = (dx * cos(original.radians) + dy * sin(original.radians)) * span
             let localY = (-dx * sin(original.radians) + dy * cos(original.radians)) * span
             let sx = handle.x * 2 - 1, sy = handle.y * 2 - 1
@@ -187,7 +194,7 @@ struct TransformDrag {
             let mirroredX = rawWidth < 0, mirroredY = rawHeight < 0
             var width = max(1, abs(rawWidth))
             var height = max(1, abs(rawHeight))
-            if lockRatio != shift {
+            if Self.preservesRatio(lockRatio: lockRatio, shift: shift, freeTransform: freeTransform) {
                 let factor: CGFloat
                 if sx == 0 { factor = height / original.size.height }
                 else if sy == 0 { factor = width / original.size.width }
