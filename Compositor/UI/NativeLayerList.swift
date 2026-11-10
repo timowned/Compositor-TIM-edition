@@ -1155,7 +1155,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
                                      enabled: layer.effects?.isEnabled(kind) == true,
                                      // The same step in as the row above them, so a clipped layer's effects sit
                                      // under its name rather than out to the left of it.
-                                     indent: CGFloat(min(depth, 8)) * 24 + (depth > 0 || layer.maskSourceID != nil ? 24 : 0))
+                                     indent: CGFloat(min(depth, 8)) * 24 + (layer.maskSourceID == nil ? 0 : 24))
             effectRows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: effectRows.widthAnchor).isActive = true
             return row
@@ -1179,9 +1179,9 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         }
         // A folder steps its contents in by the same distance a clipping mask does; the two add up.
         let folderIndent = CGFloat(min(depth, 8)) * 24
-        // All children reserve the clipping arrow's space so their thumbnails line up.
+        // Shift nested rows as a unit, reserving arrow space only for clipped layers.
         eyeLeading.constant = 8 + folderIndent
-        indentation.constant = depth > 0 || layer.maskSourceID != nil ? 24 : 0
+        indentation.constant = layer.maskSourceID == nil ? 0 : 24
         disclosure.isHidden = !layer.isGroup
         // The 16 pt disclosure and the folder glyph's inset make a positive visible gap even
         // with a -2 pt slot gap. Grow that visible gap by 40%, keeping each hierarchy's 24 pt step.
