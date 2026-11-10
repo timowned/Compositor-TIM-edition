@@ -933,6 +933,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
     private var smartDropTop: NSLayoutConstraint!
     private let disclosure = NSButton()
     private var indentation: NSLayoutConstraint!
+    private var eyeLeading: NSLayoutConstraint!
     private let thumbnail = LayerThumbnailButton()
     private let maskThumbnail = LayerThumbnailButton()
     private let disabledMaskMark = MaskDisabledMark(labelWithString: "╱")
@@ -1053,7 +1054,8 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             edge.leadingAnchor.constraint(equalTo: leadingAnchor), edge.trailingAnchor.constraint(equalTo: trailingAnchor),
             edge.bottomAnchor.constraint(equalTo: bottomAnchor), edge.heightAnchor.constraint(equalToConstant: 1),
         ])
-        indentation = disclosure.leadingAnchor.constraint(equalTo: eye.trailingAnchor, constant: 0)
+        eyeLeading = eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
+        indentation = disclosure.leadingAnchor.constraint(equalTo: eye.trailingAnchor)
         let clippingGap = NSLayoutGuide()
         addLayoutGuide(clippingGap)
         addLayoutGuide(thumbnailSlot)
@@ -1066,7 +1068,7 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         maskThumbnailWidth = maskThumbnail.widthAnchor.constraint(equalToConstant: 30)
         maskThumbnailHeight = maskThumbnail.heightAnchor.constraint(equalToConstant: 30)
         NSLayoutConstraint.activate([
-            eye.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            eyeLeading,
             eye.centerYAnchor.constraint(equalTo: topAnchor, constant: 26),
             eye.widthAnchor.constraint(equalToConstant: 20), eye.heightAnchor.constraint(equalToConstant: 32),
             clippingGap.leadingAnchor.constraint(equalTo: eye.trailingAnchor),
@@ -1146,7 +1148,11 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
             }
         }
         // A folder steps its contents in by the same distance a clipping mask does; the two add up.
-        indentation.constant = CGFloat(min(depth, 8)) * 24 + (layer.maskSourceID == nil ? 0 : 24)
+        let folderIndent = CGFloat(min(depth, 8)) * 24
+        let clipped = layer.maskSourceID != nil
+        // Indent the entire clipped row's icon group, rather than stretching the gap inside it.
+        eyeLeading.constant = 8 + (clipped ? folderIndent : 0)
+        indentation.constant = clipped ? 24 : folderIndent
         disclosure.isHidden = !layer.isGroup
         // The 16 pt disclosure and the folder glyph's inset make a positive visible gap even
         // with a -2 pt slot gap. Grow that visible gap by 40%, keeping each hierarchy's 24 pt step.
