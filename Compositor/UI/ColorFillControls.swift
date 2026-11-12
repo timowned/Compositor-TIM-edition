@@ -4,28 +4,39 @@ struct ColorFillControls: View {
     @Bindable var session: EditorSession
     let layerID: UUID
     let documentID: UUID?
+    @State private var picker: ColorPickerState
+    @State private var width: CGFloat = 261
 
-    private var color: Binding<PaletteColor> {
-        Binding(get: {
-            let value = session.document?.layers.first(where: { $0.id == layerID })?.adjustment?.colorFill
-                ?? AdjustmentColor(red: 0, green: 0, blue: 0)
-            return PaletteColor(red: value.red, green: value.green, blue: value.blue)
-        }, set: { color in
-            session.setColorFill(color, layerID: layerID, documentID: documentID)
-        })
+    init(session: EditorSession, layerID: UUID, documentID: UUID?) {
+        self.session = session
+        self.layerID = layerID
+        self.documentID = documentID
+        let value = session.document?.layers.first(where: { $0.id == layerID })?.adjustment?.colorFill
+            ?? AdjustmentColor(red: 0, green: 0, blue: 0)
+        _picker = State(initialValue: ColorPickerState(target: .dialog(title: "Fill Color"),
+            original: PaletteColor(red: value.red, green: value.green, blue: value.blue)))
+    }
+
+    private var currentColor: PaletteColor {
+        let value = session.document?.layers.first(where: { $0.id == layerID })?.adjustment?.colorFill
+            ?? AdjustmentColor(red: 0, green: 0, blue: 0)
+        return PaletteColor(red: value.red, green: value.green, blue: value.blue)
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Color Fill").font(.headline)
-            Spacer()
-            DialogColorSwatch(title: "Fill Color", color: color, session: session)
-                .frame(width: 52, height: 32)
-                .accessibilityIdentifier("colorFillColor")
+            ColorPickerSheet(state: picker, finish: { _ in }, docked: true,
+                             fieldSize: max(100, width - 72),
+                             finishEditing: { session.separateDockedAdjustmentUndoStep() },
+                             changeColor: { session.setColorFill($0, layerID: layerID, documentID: documentID) })
         }
         .padding(12)
-        .onChange(of: session.colorPicker == nil) { _, closed in
-            if closed { session.separateDockedAdjustmentUndoStep() }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onChange(of: currentColor) { _, color in
+            if color != picker.color { picker.hsb.setRGB(color) }
         }
+        .accessibilityIdentifier("colorFillControls")
     }
 }

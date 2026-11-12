@@ -1,10 +1,60 @@
 import AppKit
 import CoreImage
+import SwiftUI
 import Testing
 @testable import Compositor
 
 @MainActor
 struct ColorFillTests {
+    @Test(arguments: [261.0, 372.0])
+    func inlineColorSelectorFitsTheSidebar(_ width: Double) async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.addAdjustment(.colorFill)
+        let id = try #require(session.activeLayerID)
+        await session.beginAdjustmentEditing(id)
+        let host = NSHostingView(rootView: ColorFillControls(session: session, layerID: id,
+                                                            documentID: session.document?.id).frame(width: width))
+        #expect(host.fittingSize.width <= width)
+        #expect(host.fittingSize.height > 250 && host.fittingSize.height < 650)
+        #expect(session.colorPicker == nil)
+    }
+
+    @Test func layerThumbnailShowsTheFillColorAndRefreshesAfterAnEdit() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.foregroundColor = PaletteColor(red: 1, green: 0, blue: 0)
+        session.addAdjustment(.colorFill)
+        let id = try #require(session.activeLayerID)
+        await session.beginAdjustmentEditing(id)
+        let coordinator = NativeLayerList.Coordinator(session: session)
+        let table = NSTableView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("layer")))
+        table.rowHeight = 52
+        table.delegate = coordinator
+        table.dataSource = coordinator
+        coordinator.update(table)
+
+        func thumbnailPixel() throws -> [UInt8] {
+            let row = try #require(coordinator.rows.firstIndex(where: { $0.id == id }))
+            let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            func buttons(_ view: NSView) -> [NSButton] {
+                (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+            }
+            let thumbnail = try #require(buttons(cell).first { $0.accessibilityLabel() == "Select image: Color Fill" }?.image)
+            #expect(!thumbnail.isTemplate)
+            let image = try #require(thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            let bytes = try AdjustmentLayerTests().pixels(image)
+            let index = ((image.height / 2) * image.width + image.width / 2) * 4
+            return Array(bytes[index..<(index + 4)])
+        }
+
+        #expect(try thumbnailPixel() == [255, 0, 0, 255])
+        session.setColorFill(PaletteColor(red: 0, green: 0, blue: 1), layerID: id, documentID: session.document?.id)
+        coordinator.update(table)
+        #expect(try thumbnailPixel() == [0, 0, 255, 255])
+    }
+
     @Test func fillCoversAnEmptyCanvasAndCanBeEditedWithUndo() async throws {
         let session = EditorSession()
         session.createDocument(width: 2, height: 2)

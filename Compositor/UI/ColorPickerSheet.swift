@@ -9,41 +9,64 @@ struct ColorPickerSheet: View {
     let finish: (Bool) -> Void
     @State private var hexDraft = ""
     @FocusState private var hexFocused: Bool
-    private let fieldSize: CGFloat = 256
+    var docked = false
+    var fieldSize: CGFloat = 256
+    var finishEditing: () -> Void = {}
+    var changeColor: (PaletteColor) -> Void = { _ in }
 
     private var hsb: PickerHSB {
         get { state.hsb }
-        nonmutating set { state.hsb = newValue }
+        nonmutating set {
+            state.hsb = newValue
+            changeColor(state.color)
+        }
     }
     private var color: PaletteColor { state.color }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            saturationBrightnessField
-            hueStrip
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 16) {
-                    preview
-                    VStack(spacing: 8) {
-                        Button { finish(true) } label: { Text("OK").frame(maxWidth: .infinity) }
-                            .configuredNativeShortcut(.return)
-                        Button { finish(false) } label: { Text("Cancel").frame(maxWidth: .infinity) }
-                            .configuredNativeShortcut(.escape)
+        Group {
+            if docked {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .top, spacing: 14) {
+                        saturationBrightnessField
+                        hueStrip
                     }
-                    .controlSize(.large).frame(width: 90)
+                    HStack(alignment: .top, spacing: 14) {
+                        preview
+                        Spacer(minLength: 0)
+                        fields
+                    }
                 }
-                Spacer(minLength: 12)
-                fields
-                // A dialog covers the canvas, so there's nothing to sample.
-                if case .dialog = state.target {} else {
-                    Text("Click the canvas to sample")
-                        .font(.caption).foregroundStyle(.secondary).padding(.top, 8)
+                .frame(maxWidth: .infinity)
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    saturationBrightnessField
+                    hueStrip
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .top, spacing: 16) {
+                            preview
+                            VStack(spacing: 8) {
+                                Button { finish(true) } label: { Text("OK").frame(maxWidth: .infinity) }
+                                    .configuredNativeShortcut(.return)
+                                Button { finish(false) } label: { Text("Cancel").frame(maxWidth: .infinity) }
+                                    .configuredNativeShortcut(.escape)
+                            }
+                            .controlSize(.large).frame(width: 90)
+                        }
+                        Spacer(minLength: 12)
+                        fields
+                        // A dialog covers the canvas, so there's nothing to sample.
+                        if case .dialog = state.target {} else {
+                            Text("Click the canvas to sample")
+                                .font(.caption).foregroundStyle(.secondary).padding(.top, 8)
+                        }
+                    }
+                    .frame(width: 180, height: fieldSize, alignment: .topLeading)
                 }
             }
-            .frame(width: 180, height: fieldSize, alignment: .topLeading)
         }
-        .padding(20)
-        .fixedSize()
+        .padding(docked ? 0 : 20)
+        .fixedSize(horizontal: !docked, vertical: true)
         .onAppear { hexDraft = color.hex }
         .onChange(of: color) { _, new in if !hexFocused { hexDraft = new.hex } }
         .onChange(of: hexFocused) { _, focused in if !focused { commitHex() } }
@@ -67,7 +90,7 @@ struct ColorPickerSheet: View {
         .gesture(DragGesture(minimumDistance: 0).onChanged { value in
             hsb.saturation = min(1, max(0, value.location.x / fieldSize))
             hsb.brightness = 1 - min(1, max(0, value.location.y / fieldSize))
-        })
+        }.onEnded { _ in finishEditing() })
         .accessibilityLabel("Saturation and brightness")
     }
 
@@ -91,7 +114,7 @@ struct ColorPickerSheet: View {
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { value in
             hsb.hue = (1 - min(1, max(0, value.location.y / fieldSize))) * 360
-        })
+        }.onEnded { _ in finishEditing() })
         .accessibilityLabel("Hue")
         .accessibilityValue("\(Int(hsb.hue.rounded())) degrees")
     }
@@ -131,7 +154,7 @@ struct ColorPickerSheet: View {
             })
         return GridRow {
             Text(label).frame(width: 14, alignment: .leading)
-                .scrubbable(sensitivity: 1, value: channelValue, range: 0...255)
+                .scrubbable(sensitivity: 1, value: channelValue, range: 0...255, onEnd: finishEditing)
             TextField(label, value: channelValue, format: .number)
                 .frame(width: 52)
                 .arrowSteps(value: { Double(Int((color[keyPath: channel] * 255).rounded())) },
@@ -147,6 +170,7 @@ struct ColorPickerSheet: View {
     private func commitHex() {
         if let parsed = PaletteColor(hex: hexDraft) { hsb.setRGB(parsed) }
         hexDraft = color.hex
+        finishEditing()
     }
 }
 

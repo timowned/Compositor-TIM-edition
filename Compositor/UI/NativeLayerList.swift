@@ -97,7 +97,7 @@ struct NativeLayerList: NSViewRepresentable {
                 // Selection never reloads cells or recreates thumbnails. A depth change can keep the very same picture
                 // (Convert to 16-Bit on an 8-bit layer), so its tag is compared too.
                 let changed = IndexSet(next.indices.filter {
-                    editableChanged || expansionChanged || smartExpansionChanged || (old[$0].name != next[$0].name || old[$0].isVisible != next[$0].isVisible || old[$0].size != next[$0].size || old[$0].parentID != next[$0].parentID || old[$0].isGroup != next[$0].isGroup || old[$0].asset?.image !== next[$0].asset?.image || old[$0].depthLabel != next[$0].depthLabel || (old[$0].liveText != nil) != (next[$0].liveText != nil) || old[$0].effects != next[$0].effects || old[$0].smartFilters != next[$0].smartFilters || old[$0].smartFiltersCreated != next[$0].smartFiltersCreated || old[$0].mask != next[$0].mask || old[$0].maskSourceID != next[$0].maskSourceID) || previousDetails[next[$0].id]?.depth != rowDetails[next[$0].id]?.depth || previousDetails[next[$0].id]?.visible != rowDetails[next[$0].id]?.visible
+                    editableChanged || expansionChanged || smartExpansionChanged || (old[$0].name != next[$0].name || old[$0].isVisible != next[$0].isVisible || old[$0].size != next[$0].size || old[$0].parentID != next[$0].parentID || old[$0].isGroup != next[$0].isGroup || old[$0].asset?.image !== next[$0].asset?.image || old[$0].depthLabel != next[$0].depthLabel || (old[$0].liveText != nil) != (next[$0].liveText != nil) || old[$0].adjustment?.fillColor != next[$0].adjustment?.fillColor || old[$0].effects != next[$0].effects || old[$0].smartFilters != next[$0].smartFilters || old[$0].smartFiltersCreated != next[$0].smartFiltersCreated || old[$0].mask != next[$0].mask || old[$0].maskSourceID != next[$0].maskSourceID) || previousDetails[next[$0].id]?.depth != rowDetails[next[$0].id]?.depth || previousDetails[next[$0].id]?.visible != rowDetails[next[$0].id]?.visible
                 })
                 let resized = IndexSet(next.indices.filter {
                     Self.rowHeight(for: old[$0], collapsed: previousCollapsedSmartFilters) != Self.rowHeight(for: next[$0], collapsed: session.collapsedSmartFilterLayerIDs)
@@ -1200,9 +1200,14 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         let layerSize = framed ? CanvasThumbnail.fittedSize(canvas: canvas, box: 36) : CGSize(width: 36, height: 36)
         thumbnailWidth.constant = layerSize.width
         thumbnailHeight.constant = layerSize.height
-        let key = ThumbnailKey(image: layer.asset.map { ObjectIdentifier($0.thumbnail) }, transform: layer.transform, canvas: canvas, editableText: editableText)
+        let fillColor = layer.adjustment?.kind == .colorFill ? layer.adjustment?.colorFill : nil
+        let key = ThumbnailKey(image: layer.asset.map { ObjectIdentifier($0.thumbnail) }, transform: layer.transform,
+                               canvas: canvas, editableText: editableText, fillColor: fillColor)
         if layerID != layer.id || thumbnailKey != key {
-            thumbnail.image = layer.adjustment.map { Self.adjustmentIcon($0.kind.symbol, description: $0.kind.rawValue, quarterTurnClockwise: $0.kind == .curves) }
+            thumbnail.image = layer.adjustment.map {
+                if let fillColor { return Self.colorFillThumbnail(fillColor) }
+                return Self.adjustmentIcon($0.kind.symbol, description: $0.kind.rawValue, quarterTurnClockwise: $0.kind == .curves)
+            }
                 ?? (layer.isGroup ? Self.folderIcon
                     : editableText ? Self.adjustmentIcon("textformat", description: "Editable text")
                     : CanvasThumbnail.layer(layer.asset?.thumbnail, transform: layer.transform, canvas: canvas, box: 36))
@@ -1398,6 +1403,17 @@ private final class LayerCell: NSTableCellView, NSTextFieldDelegate {
         icon.accessibilityDescription = "Folder"
         return icon
     }()
+    private static func colorFillThumbnail(_ color: AdjustmentColor) -> NSImage {
+        let image = NSImage(size: NSSize(width: 36, height: 36), flipped: false) { bounds in
+            NSColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: 1).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 4), xRadius: 3, yRadius: 3).fill()
+            return true
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = "Color Fill"
+        return image
+    }
+
     private static func adjustmentIcon(_ symbolName: String, description: String, quarterTurnClockwise: Bool = false) -> NSImage? {
         if let icon = adjustmentIcons[symbolName] { return icon }
         guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: description) else { return nil }
@@ -1848,6 +1864,7 @@ private struct ThumbnailKey: Equatable {
     let transform: LayerTransform
     let canvas: CGSize
     var editableText = false
+    var fillColor: AdjustmentColor?
 }
 
 extension ImageLayer {
