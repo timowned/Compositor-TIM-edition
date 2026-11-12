@@ -45,8 +45,8 @@ struct FilterSheet: View {
                             track: .saturation(settings.blackWhite.tintHue))
                 }
             case .cameraRaw:
-                CameraRawControls(session: session)
-                    .frame(maxHeight: .infinity, alignment: .top)
+                CameraRawControls(session: session, docked: docked)
+                    .frame(maxHeight: docked ? nil : .infinity, alignment: .top)
             case .colorBalance:
                 Text("Shadows").font(.headline)
                 control("Cyan / Red", \.colorBalance.shadowCyanRed, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.cyanRedTrack)
@@ -199,13 +199,16 @@ struct FilterSheet: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if docked {
-                Button("Reset") { session.separateDockedAdjustmentUndoStep(); update { $0 = FilterSettings() } }
+                Button("Reset") {
+                    if session.smartFilterEditing != nil { session.resetSmartFilter() }
+                    else { session.separateDockedAdjustmentUndoStep(); update { $0 = FilterSettings() } }
+                }
             }
             if !docked && session.smartFilterEditing != nil {
                 Button("Reset") { session.resetSmartFilter() }
             }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-            if !docked && session.adjustmentOriginal == nil {
+            if (!docked || (session.smartFilterEditing != nil && !isCameraRaw)) && session.adjustmentOriginal == nil {
                 Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true },
                                                 set: { session.updateFilter(settings, preview: $0) }))
             }
@@ -215,7 +218,7 @@ struct FilterSheet: View {
             if session.adjustmentOriginal == nil && session.smartFilterEditing == nil && session.selection != nil {
                 Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
             }
-            if !docked {
+            if !docked || (session.smartFilterEditing != nil && !isCameraRaw) {
                 Divider()
                 HStack {
                     Button("Cancel") { session.cancelFilter() }.configuredNativeShortcut(.escape)
@@ -263,8 +266,8 @@ struct FilterSheet: View {
         // Volumetric Light's a little wider: Extract Depth shares the row with Cancel and OK.
         .frame(width: docked ? nil : isCameraRaw ? FloatingPanelController.dockedWidth : edit?.kind == .volumetricLight ? 440 : 380)
         .frame(maxWidth: docked ? .infinity : nil, alignment: .leading)
-        .frame(maxHeight: isCameraRaw ? .infinity : nil, alignment: .top)
-        .fixedSize(horizontal: false, vertical: !isCameraRaw)
+        .frame(maxHeight: isCameraRaw && !docked ? .infinity : nil, alignment: .top)
+        .fixedSize(horizontal: false, vertical: !isCameraRaw || docked)
 
         .disabled(edit?.committing == true)
         // Filter colors preview live while the app's color picker is open.

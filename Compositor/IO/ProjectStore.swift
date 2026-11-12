@@ -17,7 +17,7 @@ extension UTType {
 
 nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write.
-    static let current = 24
+    static let current = 25
     /// Every version `load` accepts: each one a release has written (1 through `current`), and 27 from the
     /// GIF branch's own builds. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -393,6 +393,9 @@ actor ProjectStore {
                       layer.imageFile != nil, layer.isGroup != true, layer.adjustment == nil else { throw ProjectError.invalid }
             }
             if let filters = layer.smartFilters {
+                if filters.contains(where: { $0.adjustment.kind == .cameraRaw || $0.adjustment.cameraRawSettings != nil }) {
+                    guard manifest.version >= 25 else { throw ProjectError.invalid }
+                }
                 guard manifest.version >= 22, filters.count <= SmartFilter.maximumCount,
                       layer.isGroup != true, layer.adjustment == nil, layer.shape == nil, layer.text == nil,
                       layer.gif == nil, (layer.imageFile != nil || (manifest.version >= 23 && filters.isEmpty)),
@@ -400,6 +403,9 @@ actor ProjectStore {
                       filters.allSatisfy({ $0.isValid }) else { throw ProjectError.invalid }
             }
             if let adjustment = layer.adjustment {
+                guard (adjustment.kind != .cameraRaw && adjustment.cameraRawSettings == nil) || manifest.version >= 25 else {
+                    throw ProjectError.invalid
+                }
                 guard (adjustment.kind != .colorFill && adjustment.fillColor == nil) || manifest.version >= 24 else {
                     throw ProjectError.invalid
                 }

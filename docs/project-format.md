@@ -1,8 +1,8 @@
-# Compositor project format, versions 1–24
+# Compositor project format, versions 1–25
 
 A `.comp` file is a macOS document package containing `manifest.json` and an `images/` directory of `<layer UUID>.png` assets.
 
-The manifest identifies `com.compositor.project`, version `24` for new saves (versions `1`–`23` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
+The manifest identifies `com.compositor.project`, version `25` for new saves (versions `1`–`24` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
 
 Embedded PNGs preserve source pixels and transparency; transforms remain separate. Projects survive moving or deleting imported source photos. Saving uses a coordinated atomic package replacement. Unsupported versions, invalid metadata, missing assets, unsafe paths, and oversized data are rejected before replacing the live document.
 
@@ -80,3 +80,6 @@ Version 23 preserves explicitly created empty Smart Filter stacks as `smartFilte
 
 
 Version 24 adds the `Color Fill` adjustment kind. Its optional `fillColor` object stores `red`, `green`, and `blue` as finite sRGB values from 0 to 1. Missing color defaults to black. A new Color Fill starts with the foreground color. It paints the entire canvas, including transparent areas, through its layer opacity, blend mode, raster mask, clipping mask, and folder masks. The layer has no image asset. Its color remains editable in Adjustments. Files declaring versions 1–23 cannot contain this kind or field.
+
+
+Version 25 adds `Camera Raw Filter` to adjustment layers and Smart Filter stacks. Optional `cameraRawSettings` stores the complete Camera Raw settings, including Light, Color, Effects, Curve, Color Mixer, Color Grading, Detail, Optics, Geometry guides, and Calibration. Missing settings mean the default identity operation. Settings must match their normalized ranges and array limits. `noiseSeed` keeps grain stable between previews and project reloads. The original image stays embedded unchanged for Smart Filters. Files declaring versions 1–24 cannot contain this kind or field.

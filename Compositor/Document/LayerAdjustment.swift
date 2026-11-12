@@ -7,6 +7,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     case gaussianBlur = "Gaussian Blur", motionBlur = "Motion Blur"
     case invert = "Invert"
     case colorFill = "Color Fill"
+    case cameraRaw = "Camera Raw Filter"
     case blackWhite = "Black & White", colorBalance = "Color Balance"
     case progressiveBlur = "Progressive Blur", bloomGlow = "Bloom / Glow", rgbSplit = "RGB Split"
     case vignette = "Vignette", lensEffects = "Lens Effects", tonalContrast = "Tonal Contrast"
@@ -29,6 +30,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .addNoise: return "circle.dotted"
         case .invert: return "circle.righthalf.filled"
         case .colorFill: return "square.fill"
+        case .cameraRaw: return "camera.aperture"
         case .blackWhite: return "circle.filled.pattern.diagonalline.rectangle"
         case .colorBalance: return "scale.3d"
         case .progressiveBlur: return "aqi.medium"
@@ -47,6 +49,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     var filterKind: FilterKind? {
         switch self {
         case .curves: return .curves
+        case .cameraRaw: return .cameraRaw
         case .blackWhite: return .blackWhite
         case .colorBalance: return .colorBalance
         case .exposure: return .exposure
@@ -87,6 +90,12 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     var grainSettings: GrainSettings?
     var blackWhiteSettings: BlackWhiteSettings?
     var colorBalanceSettings: ColorBalanceSettings?
+    /// Version 25: all editable Camera Raw parameters.
+    var cameraRawSettings: CameraRawSettings?
+    var cameraRaw: CameraRawSettings {
+        get { cameraRawSettings ?? CameraRawSettings() }
+        set { cameraRawSettings = newValue }
+    }
     /// Version 24: the color of a canvas-sized solid fill.
     var fillColor: AdjustmentColor?
     var colorFill: AdjustmentColor {
@@ -170,7 +179,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         // Its search and patches, and its color smoothing, in the widest they reach.
         case .reduceNoise: return 24
         // A light anywhere can streak or scatter across the whole picture: a change redraws everything.
-        case .lensEffects: return 1_000_000
+        case .lensEffects, .cameraRaw: return 1_000_000
         default: return 0
         }
     }
@@ -182,6 +191,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         }
         && resolvedHSV.bands.values.allSatisfy { $0.handles.allSatisfy { $0.isFinite } }
         && levels.ranges.count == 4 && levels.ranges.allSatisfy { $0 == $0.normalized } && curves.isValid
+        && cameraRaw.isValid && cameraRaw == cameraRaw.normalized
         && colorFill.isValid && exposure.isValid && gradientMap.isValid && grain.isValid && blackWhite.isValid && colorBalance.isValid
         && gaussianRadius.isFinite && (0.1...250).contains(gaussianRadius)
         && resolvedMotionAngle.isFinite && (-90...90).contains(resolvedMotionAngle)
@@ -212,7 +222,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         }
         if kind == .exposure, DeepLayer.isHDR(image) { return try DeepLayer.exposure(image, exposure) }
         if let lookup = sixteenBitLookup { return try DeepLayer.lookup(image, cube: lookup.cube, dimension: lookup.dimension) }
-        return try DeepLayer.run(image) { try apply($0, region: region, scale: scale, document: document) }
+        return try DeepLayer.run(image, mixesChannels: kind == .cameraRaw) { try apply($0, region: region, scale: scale, document: document) }
     }
 
     /// `sixteenBit`: the blurs render at the image's own depth (`FilterJob.sixteenBit`). `document`: the document's size,
@@ -231,6 +241,9 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
             return try HueSaturationFilter.run(HueSaturationJob(image: image,
                 settings: resolvedHSV,
                 selection: nil, pixelToDocument: .identity, thumbnail: false)).image
+        case .cameraRaw:
+            return try cameraRaw.apply(image, scale: scale, seed: resolvedNoiseSeed,
+                                       usesGPU: image.width * image.height >= MetalCameraRawLookup.minimumPixels)
         case .levels: return try LevelsFilter.run(LevelsJob(image: image, settings: levels, selection: nil, mapping: .identity))
         case .curves: return try curves.apply(image)
         case .blackWhite: return try blackWhite.apply(image)
@@ -301,7 +314,7 @@ extension EditorSession {
         }
         if kind == .colorFill { adjustment.colorFill = AdjustmentColor(foregroundColor) }
         if kind == .grain { adjustment.grain.seed = .random(in: .min ... .max) }
-        if kind == .addNoise { adjustment.resolvedNoiseSeed = .random(in: .min ... .max) }
+        if kind == .addNoise || kind == .cameraRaw { adjustment.resolvedNoiseSeed = .random(in: .min ... .max) }
         // Progressive Blur's line and RGB Split's center start on the canvas, as the filters' do on a layer.
         let canvas = CGRect(origin: .zero, size: document.size)
         if kind == .progressiveBlur {

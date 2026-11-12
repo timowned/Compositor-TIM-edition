@@ -24,8 +24,7 @@ nonisolated enum SmartFilterRenderer {
 
     static func render(image: CGImage, filters: [SmartFilter], sixteenBit: Bool = false) throws -> CGImage {
         guard filters.contains(where: \.enabled) else { return image }
-        guard filters.allSatisfy({ $0.adjustment.isValid
-            && [.gaussianBlur, .motionBlur, .sharpen, .addNoise, .reduceNoise].contains($0.adjustment.kind) }) else {
+        guard filters.allSatisfy(\.isValid) else {
             throw SmartFilterRenderError.invalidFilter
         }
         // Serializing cache misses also bounds simultaneous intermediate allocations when canvas and export

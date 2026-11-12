@@ -440,10 +440,17 @@ struct CameraRawGradingControls: View {
             .fixedSize()
             .help("Three-Way shows shadows, midtones, and highlights. The other choices show one wheel.")
             if page == .threeWay {
-                HStack(spacing: 30) {
-                    wheel("Shadows", \.shadows)
-                    wheel("Midtones", \.midtones)
-                    wheel("Highlights", \.highlights)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        wheel("Shadows", \.shadows)
+                        wheel("Midtones", \.midtones)
+                        wheel("Highlights", \.highlights)
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        wheel("Shadows", \.shadows)
+                        wheel("Midtones", \.midtones)
+                        wheel("Highlights", \.highlights)
+                    }
                 }
             } else {
                 wheel(page.rawValue, pageKey)

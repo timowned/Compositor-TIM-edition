@@ -569,7 +569,7 @@ final class FilterEdit {
     var previewError: String?
     var preparing = false
     /// Add Noise's grain, fixed while the panel is open so changing Amount doesn't reshuffle it.
-    let seed = UInt32.random(in: .min ... .max)
+    let seed: UInt32
     /// Camera Raw panel eyes. Off drops that group's amounts from the preview and from OK, without clearing the sliders.
     var showsCameraRawLight = true
     var showsCameraRawColor = true
@@ -614,6 +614,8 @@ final class FilterEdit {
     /// Histogram, or the vectorscope chosen from its context menu.
     var cameraRawScopeMode: CameraRawScopeMode = .histogram
     var cameraRawScope: CameraRawScope?
+    var cameraRawScopeTask: Task<Void, Never>?
+    var cameraRawScopePending: FilterJob?
     /// RGB of the pixel under the pointer, in the adjusted preview.
     var cameraRawReadout: (red: Int, green: Int, blue: Int)?
     /// Vignette on an empty layer: the canvas it frames and fills.
@@ -650,7 +652,8 @@ final class FilterEdit {
     /// `growingTo`: a document area the layer's grid should cover (Content-Aware Fill's selection on the canvas).
     /// A blur grows the grid by its own reach instead, and again if its amount is raised.
     init(kind: FilterKind, layer: ImageLayer, selection: SelectionClip?, settings: FilterSettings, growingTo area: CGRect? = nil,
-         canvas: CGSize? = nil, growsForBlur: Bool = true) throws {
+         canvas: CGSize? = nil, growsForBlur: Bool = true, seed: UInt32 = .random(in: .min ... .max)) throws {
+        self.seed = seed
         guard let asset = layer.asset else { throw ProjectError.invalid }
         self.kind = kind
         self.settings = settings.normalized
@@ -961,6 +964,7 @@ extension EditorSession {
         if edit.waitsForDepth, settings.normalized == edit.settings, preview == edit.preview { return }
         edit.settings = settings.normalized
         edit.preview = preview
+        if edit.kind == .cameraRaw, adjustmentEditingID != nil || smartFilterEditing != nil { queueCameraRawScope(edit) }
         if previewSmartFilter(edit.settings, preview: preview) { return }
         // A bigger blur needs more room around the layer than it was given.
         if FilterEdit.blurMargin(edit.kind, edit.settings) > edit.grownMargin {
@@ -981,6 +985,32 @@ extension EditorSession {
         edit.pending = edit.previewJob
         edit.pendingTransform = edit.grownTransform
         renderFilterPreview(edit)
+    }
+
+    /// Camera Raw's histogram also follows metadata edits in the docked and Smart Filter editors.
+    func queueCameraRawScope(_ edit: FilterEdit) {
+        edit.cameraRawScopePending = edit.previewJob
+        guard edit.cameraRawScopeTask == nil else { return }
+        edit.cameraRawScopeTask = Task { @MainActor [weak self, weak edit] in
+            guard let self, let edit else { return }
+            defer { edit.cameraRawScopeTask = nil }
+            while let job = edit.cameraRawScopePending {
+                edit.cameraRawScopePending = nil
+                let brightness = edit.previewBrightness
+                let result = await Task.detached(priority: .userInitiated) {
+                    var run = job
+                    run.cameraRawBrightness = brightness ?? CameraRawTables.brightness(of: run.image)
+                    return (try? CameraRawScope.preview(run), run.cameraRawBrightness)
+                }.value
+                guard !Task.isCancelled, self.filterEdit === edit else { return }
+                if let brightness = result.1 { edit.cachePreviewBrightness(brightness) }
+                if edit.cameraRawScopePending == nil, let made = result.0 {
+                    edit.cameraRawScope = made.scope
+                    edit.preparedPreview = made.image
+                    edit.preparedSettings = job.settings
+                }
+            }
+        }
     }
 
     /// Renders the newest settings; changes that arrive mid-render wait for it rather than

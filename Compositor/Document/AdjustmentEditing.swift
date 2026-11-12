@@ -9,18 +9,18 @@ extension EditorSession {
     var isPersistentAdjustmentEditing: Bool {
         guard let id = adjustmentEditingID,
               let kind = adjustmentOriginal?.kind ?? document?.layers.first(where: { $0.id == id })?.adjustment?.kind else { return false }
-        return kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
+        return kind == .cameraRaw || kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
     }
 
     var dockedAdjustmentTitle: String? {
         if let id = adjustmentEditingID,
            let kind = document?.layers.first(where: { $0.id == id })?.adjustment?.kind {
-            if kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true { return kind.rawValue }
+            if kind == .cameraRaw || kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true { return kind.rawValue }
             return nil
         }
         if levels != nil { return "Levels" }
         if hueSaturation != nil { return "Hue/Saturation" }
-        if let edit = filterEdit, edit.kind.isStandardAdjustment, !edit.repeating { return edit.kind.rawValue }
+        if let edit = filterEdit, (edit.kind.isStandardAdjustment || (edit.kind == .cameraRaw && smartFilterEditing != nil)), !edit.repeating { return edit.kind.rawValue }
         return nil
     }
 
@@ -69,12 +69,42 @@ extension EditorSession {
 
     /// Leaving the editor settles its live edit before exposing layer controls.
     func showLayersTab() {
-        guard dockedAdjustmentTitle != nil else { showsAdjustmentTab = false; return }
+        guard dockedAdjustmentTitle != nil else { showsAdjustmentTab = false; showsCameraRawTab = false; return }
         if case .gradientMap = colorPicker?.target { closeColorPicker(commit: true) }
-        requestAdjustmentNavigation { [weak self] in self?.showsAdjustmentTab = false }
+        requestAdjustmentNavigation { [weak self] in
+            self?.showsAdjustmentTab = false
+            self?.showsCameraRawTab = false
+        }
+    }
+
+    /// Each raster layer keeps its own Camera Raw settings in its editable filter stack.
+    func showCameraRawTab() {
+        if filterEdit?.kind == .cameraRaw, smartFilterEditing?.layerID == activeLayerID {
+            showsCameraRawTab = true
+            showsAdjustmentTab = false
+            return
+        }
+        if dockedAdjustmentTitle != nil {
+            requestAdjustmentNavigation { [weak self] in self?.showCameraRawTab() }
+            return
+        }
+        showsAdjustmentTab = false
+        showsCameraRawTab = true
+        guard canEditLayers, !isMaskSelected, selectedLayerIDs.count == 1, let layer = activeLayer,
+              layer.asset != nil, !layer.isGroup, layer.adjustment == nil,
+              layer.text == nil, layer.shape == nil, layer.gifAnimation == nil else { return }
+        openCameraRaw(for: layer)
     }
 
     func showAdjustmentsTab() {
+        if showsCameraRawTab, dockedAdjustmentTitle != nil {
+            requestAdjustmentNavigation { [weak self] in
+                self?.showsCameraRawTab = false
+                self?.showAdjustmentsTab()
+            }
+            return
+        }
+        showsCameraRawTab = false
         showsAdjustmentTab = true
         guard dockedAdjustmentTitle == nil, let layer = activeLayer, let kind = layer.adjustment?.kind,
               kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true else { return }
@@ -136,6 +166,7 @@ extension EditorSession {
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
+        filterEdit?.cameraRawScopeTask?.cancel()
         hueSaturationTask?.cancel()
         hueSaturationTask = nil
         hueSaturationPending = nil
@@ -194,7 +225,7 @@ extension EditorSession {
                 let edit = try HueSaturationEdit(layerID: layer.id, original: asset, selection: nil, transform: layer.transform)
                 edit.settings = original.resolvedHSV
                 hueSaturation = edit
-            case .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
+            case .cameraRaw, .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
                  .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise:
                 var settings = original.filterLayer.applied(to: FilterSettings())
                 settings.curves = original.curves
@@ -203,6 +234,7 @@ extension EditorSession {
                 settings.grain = original.grain
                 settings.blackWhite = original.blackWhite
                 settings.colorBalance = original.colorBalance
+                settings.cameraRaw = original.cameraRaw
                 settings.radius = original.gaussianRadius
                 settings.preserveTransparency = original.blurPreserveTransparency ?? false
                 settings.angle = original.resolvedMotionAngle
@@ -210,10 +242,11 @@ extension EditorSession {
                 settings.amount = original.resolvedNoiseAmount
                 settings.gaussian = original.resolvedNoiseGaussian
                 settings.monochromatic = original.resolvedNoiseMonochromatic
-                filterEdit = try FilterEdit(kind: original.kind.filterKind ?? .curves, layer: layer, selection: nil, settings: settings)
+                filterEdit = try FilterEdit(kind: original.kind.filterKind ?? .curves, layer: layer, selection: nil, settings: settings, seed: original.resolvedNoiseSeed)
             }
             adjustmentOriginal = original
             dockedAdjustmentHistoryID = UUID()
+            if original.kind == .cameraRaw, let edit = filterEdit { queueCameraRawScope(edit) }
             if !isPersistentAdjustmentEditing { beginEdit("Edit \(original.kind.rawValue) Adjustment") }
         } catch {
             guard document?.id == documentID, adjustmentEditGeneration == generation, adjustmentEditingID == id else { return }
@@ -235,10 +268,11 @@ extension EditorSession {
         case .hsv:
             guard let hueSaturation else { return nil }
             value.hsvSettings = hueSaturation.settings
-        case .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
+        case .cameraRaw, .curves, .exposure, .gradientMap, .grain, .blackWhite, .colorBalance, .gaussianBlur, .motionBlur, .addNoise,
              .progressiveBlur, .bloomGlow, .rgbSplit, .vignette, .lensEffects, .tonalContrast, .sharpen, .reduceNoise:
             guard let filterEdit else { return nil }
             switch value.kind {
+            case .cameraRaw: value.cameraRaw = filterEdit.renderSettings().cameraRaw
             case .exposure: value.exposure = filterEdit.settings.exposure
             case .gradientMap: value.gradientMap = filterEdit.settings.gradientMap
             case .grain: value.grain = filterEdit.settings.grain
@@ -293,6 +327,7 @@ extension EditorSession {
         levels?.previewTask?.cancel()
         levels?.histogramTask?.cancel()
         filterEdit?.previewTask?.cancel()
+        filterEdit?.cameraRawScopeTask?.cancel()
         hueSaturationTask?.cancel()
         hueSaturationTask = nil
         hueSaturationPending = nil

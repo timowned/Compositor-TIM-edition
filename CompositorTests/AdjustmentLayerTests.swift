@@ -171,6 +171,11 @@ import Testing
         #expect(!session.showsBusy)
         switch kind {
         case .invert: return   // filtered out above: no editor to share
+        case .cameraRaw:
+            var settings = try #require(session.filterEdit).settings
+            settings.cameraRaw.exposure = 1
+            session.updateFilter(settings, preview: true)
+            await session.commitFilter()
         case .colorFill:
             session.setColorFill(.white, layerID: id, documentID: session.document?.id)
             _ = session.finishAdjustmentEditing(commit: true)
@@ -253,6 +258,10 @@ import Testing
         await session.beginAdjustmentEditing(id)
         switch kind {
         case .invert: return   // filtered out above: nothing to reopen
+        case .cameraRaw:
+            #expect(session.filterEdit?.settings.cameraRaw == saved.cameraRaw)
+            session.updateFilter(FilterSettings(), preview: true)
+            session.cancelFilter()
         case .colorFill:
             #expect(session.adjustmentOriginal?.colorFill == saved.colorFill)
             session.setColorFill(.black, layerID: id, documentID: session.document?.id)
@@ -291,7 +300,7 @@ import Testing
             session.updateHueSaturation(HueSaturationSettings(), preview: true)
             session.cancelHueSaturation()
         }
-        let persistent = kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
+        let persistent = kind == .cameraRaw || kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
         if persistent {
             #expect(session.activeLayer?.adjustment != saved)
             session.undo()

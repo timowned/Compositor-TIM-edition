@@ -228,8 +228,14 @@ final class EditorSession {
     @ObservationIgnored var dockedAdjustmentRenderFailed = false
     @ObservationIgnored var dockedAdjustmentRenderGeneration = 0
     var showsAdjustmentTab = false
+    var showsCameraRawTab = false
     var dockedAdjustmentRevision = 0 {
-        didSet { if dockedAdjustmentTitle != nil { showsAdjustmentTab = true } }
+        didSet {
+            if dockedAdjustmentTitle != nil {
+                showsCameraRawTab = filterEdit?.kind == .cameraRaw || document?.layers.first(where: { $0.id == adjustmentEditingID })?.adjustment?.kind == .cameraRaw
+                showsAdjustmentTab = !showsCameraRawTab
+            }
+        }
     }
     var adjustmentEditGeneration = 0
     var adjustmentNavigationPending = false
@@ -282,7 +288,7 @@ final class EditorSession {
     private var fileRequestWaiters: [CheckedContinuation<Void, Never>] = []
     var canStartProjectOperation: Bool {
         _ = showsBusy
-        return smartFilterEditing == nil && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting
+        return (smartFilterEditing == nil || filterEdit?.kind == .cameraRaw) && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting
             && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && (levels == nil || dockedAdjustmentTitle != nil)
             && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil
             && (adjustmentEditingID == nil || isPersistentAdjustmentEditing) && !showsConversionSheet
@@ -584,12 +590,12 @@ final class EditorSession {
         return LayerTransform(origin: CGPoint(x: minX, y: minY), size: CGSize(width: max(1, maxX - minX), height: max(1, maxY - minY)))
     }
     func selectLayer(_ id: UUID?) {
-        guard smartFilterEditing == nil else { return }
-        selectedSmartFilter = nil
         if dockedAdjustmentTitle != nil, id != activeLayerID {
             requestAdjustmentNavigation { [weak self] in self?.selectLayer(id) }
             return
         }
+        guard smartFilterEditing == nil else { return }
+        selectedSmartFilter = nil
         effectSelection = nil
         if id != activeLayerID, !finishText() { return }
         guard brushStroke == nil, warpStroke == nil, levels == nil else { return }
@@ -873,7 +879,7 @@ final class EditorSession {
     var canUseHistory: Bool {
         _ = brushRevision
         _ = showsBusy
-        return smartFilterEditing == nil && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
+        return (smartFilterEditing == nil || filterEdit?.kind == .cameraRaw) && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
     }
     var canUndo: Bool { canUseHistory && (history.canUndo || gradientEdit != nil) }
     var canRedo: Bool { canUseHistory && history.canRedo }
@@ -885,6 +891,7 @@ final class EditorSession {
         guard canUndo, let snapshot = history.undo() else { return }
         invalidateAdjustmentEditors()
         restore(snapshot)
+        if showsCameraRawTab { showCameraRawTab() }
     }
 
     func redo() {
@@ -892,6 +899,7 @@ final class EditorSession {
         guard canRedo, let snapshot = history.redo() else { return }
         invalidateAdjustmentEditors()
         restore(snapshot)
+        if showsCameraRawTab { showCameraRawTab() }
     }
 
     private func restore(_ snapshot: DocumentHistory.Snapshot) {
@@ -1217,7 +1225,7 @@ final class EditorSession {
             cameraRawAfterImport = nil
             if document?.layers.contains(where: { $0.id == layer }) == true {
                 selectLayer(layer)
-                beginFilter(.cameraRaw)
+                showCameraRawTab()
             }
         }
     }

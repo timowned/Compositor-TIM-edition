@@ -582,6 +582,7 @@ nonisolated enum GPUAdjustment {
                 .cropped(to: extent)
         }
         switch adjustment.kind {
+        case .cameraRaw: return nil // Camera Raw uses its existing full pipeline on the Core Graphics canvas.
         case .colorFill:
             let color = adjustment.colorFill
             let extent = document.map { CGRect(origin: .zero, size: $0).applying(mapping) } ?? image.extent

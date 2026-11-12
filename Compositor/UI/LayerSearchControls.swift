@@ -115,10 +115,11 @@ struct LayersHeader: View {
                     .padding(.trailing, 6)
             } else {
                 if let selection = adjustmentsSelected {
-                    panelTab("Layers", selected: !selection.wrappedValue) { session.showLayersTab() }
+                    panelTab("Layers", selected: !selection.wrappedValue && !session.showsCameraRawTab) { session.showLayersTab() }
                     if showsAdjustmentsTab {
-                        panelTab("Adjustments", selected: selection.wrappedValue) { session.showAdjustmentsTab() }
+                        panelTab("Adjustments", selected: selection.wrappedValue && !session.showsCameraRawTab) { session.showAdjustmentsTab() }
                     }
+                    panelTab("Camera Raw", selected: session.showsCameraRawTab) { session.showCameraRawTab() }
                 } else {
                     Text("Layers").font(.system(size: 12, weight: .semibold))
                 }
@@ -132,18 +133,21 @@ struct LayersHeader: View {
                 .help(searching ? "Close the search" : "Search layers by name")
                 .accessibilityLabel(searching ? "Close search" : "Search layers")
                 .accessibilityIdentifier("layerSearchButton")
-                .disabled(session.document?.layers.isEmpty != false || adjustmentsSelected?.wrappedValue == true)
+                .disabled(session.document?.layers.isEmpty != false || adjustmentsSelected?.wrappedValue == true || session.showsCameraRawTab)
             Button { isPresentingFilter.toggle() } label: {
                 headerIcon("line.3.horizontal.decrease", active: !session.layerTypeFilter.isEmpty)
             }
             .buttonStyle(.plain)
             .help("Show only some kinds of layer").accessibilityLabel("Filter the layer list")
             .popover(isPresented: $isPresentingFilter) { typeFilterPopover }
-            .disabled(session.document?.layers.isEmpty != false || adjustmentsSelected?.wrappedValue == true)
+            .disabled(session.document?.layers.isEmpty != false || adjustmentsSelected?.wrappedValue == true || session.showsCameraRawTab)
         }
         // As tall as the search field, so the row keeps its height when the title turns into one.
         .frame(height: 30)
         .padding(.leading, adjustmentsSelected == nil ? 18 : 10).padding(.trailing, 10).padding(.vertical, 10)
+        .onChange(of: session.showsCameraRawTab) { _, selected in
+            if selected { searching = false; isPresentingFilter = false }
+        }
         .onChange(of: adjustmentsSelected?.wrappedValue) { _, selected in
             if selected == true { searching = false; isPresentingFilter = false }
         }
@@ -151,8 +155,8 @@ struct LayersHeader: View {
 
     private func panelTab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 12, weight: .semibold))
-                .padding(.horizontal, 10).frame(height: 30)
+            Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 6).frame(height: 30)
                 .background {
                     if selected { Capsule().fill(Color.primary.opacity(0.10)).overlay { Capsule().strokeBorder(.primary.opacity(0.25), lineWidth: 1) } }
                 }

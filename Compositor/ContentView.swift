@@ -252,14 +252,15 @@ struct ContentView: View {
     }
 
     private var floatingFilterKind: FilterKind? {
-        guard let edit = session.filterEdit, !edit.repeating, !edit.kind.isStandardAdjustment else { return nil }
+        guard let edit = session.filterEdit, !edit.repeating, !edit.kind.isStandardAdjustment,
+              session.dockedAdjustmentTitle == nil else { return nil }
         return edit.kind
     }
 
     var body: some View {
         editorChrome
         .onChange(of: session.dockedAdjustmentRevision) { _, _ in
-            if session.dockedAdjustmentTitle != nil {
+            if session.dockedAdjustmentTitle != nil && !session.showsCameraRawTab {
                 showsAdjustments = true
             }
         }
@@ -298,9 +299,8 @@ struct ContentView: View {
             if kind == nil { filterPanel.close() }
             else {
                 filterPanel.onClose = { session.cancelFilter() }
-                let placement: FloatingPanelPlacement = session.filterEdit?.kind == .cameraRaw ? .dockedToMainWindowRight : .automatic
                 filterPanel.show(title: session.filterEdit?.kind.rawValue ?? "Filter", content: FilterSheet(session: session),
-                                 placement: placement)
+                                 placement: .automatic)
             }
         }
         .onChange(of: session.document == nil) { _, empty in

@@ -10,7 +10,18 @@ struct AdjustmentsSidebar: View {
         VStack(spacing: 0) {
             LayersHeader(session: session, adjustmentsSelected: $session.showsAdjustmentTab, showsAdjustmentsTab: visible)
             Divider()
-            if visible && session.showsAdjustmentTab {
+            if session.showsCameraRawTab {
+                ScrollView(.vertical) {
+                    if session.filterEdit?.kind == .cameraRaw {
+                        FilterSheet(session: session, docked: true)
+                    } else {
+                        Text("Select an image layer to edit its Camera Raw settings.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).padding(12)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if visible && session.showsAdjustmentTab {
                 AdjustmentsPanel(session: session)
             } else {
                 LayersPanel(session: session, width: width, showsHeader: false, showsFooter: false)
@@ -24,6 +35,9 @@ struct AdjustmentsSidebar: View {
             if shown { session.showAdjustmentsTab() } else { session.showLayersTab() }
         }
         // Clipping can finish and reopen the same layer between two view updates.
+        .task(id: [session.document?.id, session.activeLayerID]) {
+            if session.showsCameraRawTab { session.showCameraRawTab() }
+        }
         .task(id: session.adjustmentEditGeneration) {
             if let id = session.adjustmentEditingID { await session.beginAdjustmentEditing(id) }
         }

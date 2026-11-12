@@ -6,7 +6,7 @@ nonisolated struct SmartFilter: Identifiable, Codable, Equatable, Sendable {
     var adjustment: LayerAdjustment
     var enabled = true
 
-    static let supportedKinds: [AdjustmentKind] = [.gaussianBlur, .motionBlur, .sharpen, .addNoise, .reduceNoise]
+    static let supportedKinds: [AdjustmentKind] = [.gaussianBlur, .motionBlur, .sharpen, .addNoise, .reduceNoise, .cameraRaw]
     static let maximumCount = 100
     var isValid: Bool { Self.supportedKinds.contains(adjustment.kind) && adjustment.isValid }
     func copy() -> Self { Self(adjustment: adjustment, enabled: enabled) }
@@ -21,9 +21,9 @@ struct SmartFilterEditing {
     let documentID: UUID
     let layerID: UUID
     let filterID: UUID
-    let originalFilters: [SmartFilter]
+    var originalFilters: [SmartFilter]
     var draft: SmartFilter
-    let isNew: Bool
+    var isNew: Bool
 }
 
 struct SmartFilterAssetCacheEntry {
@@ -94,24 +94,47 @@ extension EditorSession {
         beginSmartFilter(layer: layer, filter: filter, isNew: false)
     }
 
+    func openCameraRaw(for layer: ImageLayer) {
+        if let filter = layer.smartFilters.first(where: { $0.adjustment.kind == .cameraRaw }) {
+            beginSmartFilter(layer: layer, filter: filter, isNew: false)
+        } else if layer.smartFilters.count < SmartFilter.maximumCount {
+            beginSmartFilter(layer: layer, filter: SmartFilter(adjustment: LayerAdjustment(kind: .cameraRaw)), isNew: true)
+        }
+    }
+
     private func beginSmartFilter(layer: ImageLayer, filter: SmartFilter, isNew: Bool) {
         guard let documentID = document?.id, let kind = filter.adjustment.kind.filterKind, let asset = layer.asset else { return }
         do {
             // This source belongs only to the panel. Its identity cannot override the real layer's rendered stack.
-            let input = ImageLayer(asset: asset, origin: .zero)
-            let edit = try FilterEdit(kind: kind, layer: input, selection: nil, settings: filter.adjustment.smartFilterSettings, growsForBlur: false)
+            var source = asset
+            if kind == .cameraRaw {
+                let preceding = isNew ? layer.smartFilters : Array(layer.smartFilters.prefix { $0.id != filter.id })
+                if preceding.contains(where: \.enabled) {
+                    let deep = try DeepLayer.flattened(asset)
+                    let image = try SmartFilterRenderer.render(image: deep ?? asset.image, filters: preceding, sixteenBit: deep != nil)
+                    source = deep == nil
+                        ? ImportedImage(image: image, thumbnail: try PixelAdjust.thumbnail(of: image), name: layer.name)
+                        : try DeepLayer.asset(image, name: layer.name)
+                }
+            }
+            var input = ImageLayer(asset: source, origin: .zero)
+            if kind == .cameraRaw { input.transform = layer.transform }
+            let seed = isNew ? UInt32.random(in: .min ... .max) : filter.adjustment.resolvedNoiseSeed
+            let edit = try FilterEdit(kind: kind, layer: input, selection: nil, settings: filter.adjustment.smartFilterSettings,
+                                      growsForBlur: false, seed: seed)
             var draft = filter
-            if isNew, draft.adjustment.kind == .addNoise { draft.adjustment.noiseSeed = edit.seed }
+            if isNew, draft.adjustment.kind == .addNoise || draft.adjustment.kind == .cameraRaw { draft.adjustment.noiseSeed = edit.seed }
             smartFilterEditing = SmartFilterEditing(documentID: documentID, layerID: layer.id, filterID: filter.id,
                 originalFilters: layer.smartFilters, draft: draft, isNew: isNew)
             selectedSmartFilter = SmartFilterSelection(layerID: layer.id, filterID: filter.id)
             collapsedSmartFilterLayerIDs.remove(layer.id)
             filterEdit = edit
-            _ = previewSmartFilter(edit.settings, preview: true)
+            if kind == .cameraRaw { dockedAdjustmentHistoryID = UUID(); dockedAdjustmentRevision += 1 }
+            updateFilter(edit.settings, preview: true)
         } catch { brushError = error.localizedDescription }
     }
 
-    /// Preview changes only the effective metadata; source pixels and history stay untouched until Apply.
+    /// Standard filters preview until Apply; Camera Raw writes editable metadata as settings change.
     @discardableResult
     func previewSmartFilter(_ settings: FilterSettings, preview: Bool) -> Bool {
         guard var state = smartFilterEditing else { return false }
@@ -121,11 +144,37 @@ extension EditorSession {
             return true
         }
         state.draft.adjustment.updateSmartFilterSettings(settings)
+        if state.draft.adjustment.kind == .cameraRaw {
+            if let edit = filterEdit { state.draft.adjustment.cameraRaw = edit.renderSettings().cameraRaw }
+            // Merely opening the tab must not dirty a document or append an identity filter.
+            if state.isNew && state.draft.adjustment.cameraRaw.isIdentity {
+                smartFilterEditing = state
+                return true
+            }
+            var filters = state.originalFilters
+            if state.isNew { filters.append(state.draft) }
+            else if let i = filters.firstIndex(where: { $0.id == state.filterID }) { filters[i] = state.draft }
+            if filters != state.originalFilters {
+                beginEdit("Edit Camera Raw")
+                document?.layers[index].smartFilters = filters
+                endEdit(coalescingID: dockedAdjustmentHistoryID)
+                state.originalFilters = filters
+                state.isNew = false
+            }
+            smartFilterEditing = state
+            brushRevision += 1
+            refreshCanvasPreview?()
+            return true
+        }
         smartFilterEditing = state
         var filters = state.originalFilters
         if preview {
-            if state.isNew { filters.append(state.draft) }
-            else if let i = filters.firstIndex(where: { $0.id == state.filterID }) { filters[i] = state.draft }
+            var displayed = state.draft
+            if let edit = filterEdit, edit.kind == .cameraRaw {
+                displayed.adjustment.cameraRaw = edit.renderSettings().cameraRaw
+            }
+            if state.isNew { filters.append(displayed) }
+            else if let i = filters.firstIndex(where: { $0.id == state.filterID }) { filters[i] = displayed }
         }
         document?.layers[index].smartFilters = filters
         brushRevision += 1
@@ -143,10 +192,11 @@ extension EditorSession {
     func finishSmartFilter(commit: Bool) -> Bool {
         guard let state = smartFilterEditing else { return false }
         filterEdit?.previewTask?.cancel()
+        filterEdit?.cameraRawScopeTask?.cancel()
         if document?.id == state.documentID,
            let index = document?.layers.firstIndex(where: { $0.id == state.layerID }) {
             document?.layers[index].smartFilters = state.originalFilters
-            if commit, state.draft.isValid {
+            if commit, state.draft.isValid, state.draft.adjustment.kind != .cameraRaw {
                 beginEdit(state.isNew ? "Add Smart Filter" : "Edit Smart Filter")
                 var filters = state.originalFilters
                 if state.isNew { filters.append(state.draft) }
@@ -249,11 +299,13 @@ private extension LayerAdjustment {
         settings.amount = resolvedNoiseAmount
         settings.gaussian = resolvedNoiseGaussian
         settings.monochromatic = resolvedNoiseMonochromatic
+        settings.cameraRaw = cameraRaw
         return settings
     }
 
     mutating func updateSmartFilterSettings(_ settings: FilterSettings) {
         switch kind {
+        case .cameraRaw: cameraRaw = settings.cameraRaw
         case .gaussianBlur:
             gaussianRadius = settings.radius
             blurPreserveTransparency = settings.preserveTransparency
