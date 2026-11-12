@@ -9,13 +9,13 @@ extension EditorSession {
     var isPersistentAdjustmentEditing: Bool {
         guard let id = adjustmentEditingID,
               let kind = adjustmentOriginal?.kind ?? document?.layers.first(where: { $0.id == id })?.adjustment?.kind else { return false }
-        return kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
+        return kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
     }
 
     var dockedAdjustmentTitle: String? {
         if let id = adjustmentEditingID,
            let kind = document?.layers.first(where: { $0.id == id })?.adjustment?.kind {
-            if kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true { return kind.rawValue }
+            if kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true { return kind.rawValue }
             return nil
         }
         if levels != nil { return "Levels" }
@@ -53,7 +53,7 @@ extension EditorSession {
         let documentID = document?.id
         let previousError = brushError
         guard await flushDockedAdjustment() else { return false }
-        if adjustmentEditingID != nil, adjustmentOriginal == nil {
+        if adjustmentEditingID != nil, adjustmentOriginal == nil || adjustmentOriginal?.kind == .colorFill {
             _ = finishAdjustmentEditing(commit: true)
         } else if levels != nil { await commitLevels() }
         else if hueSaturation != nil { await commitHueSaturation() }
@@ -77,7 +77,7 @@ extension EditorSession {
     func showAdjustmentsTab() {
         showsAdjustmentTab = true
         guard dockedAdjustmentTitle == nil, let layer = activeLayer, let kind = layer.adjustment?.kind,
-              kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true else { return }
+              kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true else { return }
         requestAdjustmentEditing(layer.id)
     }
 
@@ -105,6 +105,17 @@ extension EditorSession {
         guard canEditLayers else { return }
         selectLayerTarget(id, mask: false)
         adjustmentEditingID = id
+    }
+
+    func setColorFill(_ color: PaletteColor, layerID: UUID, documentID: UUID?) {
+        guard document?.id == documentID, adjustmentEditingID == layerID,
+              var value = document?.layers.first(where: { $0.id == layerID })?.adjustment,
+              value.kind == .colorFill else { return }
+        value.colorFill = AdjustmentColor(color)
+        guard value.isValid else { return }
+        beginEdit("Change Color Fill")
+        updateAdjustment(layerID, value: value)
+        endEdit(coalescingID: dockedAdjustmentHistoryID)
     }
 
     /// A replacement project must never inherit a preview or a still-running sampler from its predecessor.
@@ -144,6 +155,11 @@ extension EditorSession {
               let snapshot = projectSnapshot(),
               let index = snapshot.manifest.layers.firstIndex(where: { $0.id == id }),
               let original = snapshot.manifest.layers[index].adjustment else { return }
+        if original.kind == .colorFill {
+            adjustmentOriginal = original
+            dockedAdjustmentHistoryID = UUID()
+            return
+        }
         let documentID = document?.id
         let generation = adjustmentEditGeneration
         var manifest = snapshot.manifest
@@ -162,7 +178,7 @@ extension EditorSession {
             let asset = ImportedImage(image: raster.image, thumbnail: try PixelAdjust.thumbnail(of: raster.image), name: "Adjustment input")
             let layer = ImageLayer(asset: asset, origin: .zero)
             switch original.kind {
-            case .invert: break
+            case .invert, .colorFill: break
             case .levels:
                 let edit = try LevelsEdit(layer: layer, selection: nil)
                 edit.settings = original.levels
@@ -211,6 +227,8 @@ extension EditorSession {
         switch value.kind {
         // Nothing to carry back: Invert has no settings.
         case .invert: break
+        case .colorFill:
+            return document?.layers.first(where: { $0.id == adjustmentEditingID })?.adjustment
         case .levels:
             guard let levels else { return nil }
             value.levels = levels.settings

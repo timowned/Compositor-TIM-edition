@@ -171,6 +171,9 @@ import Testing
         #expect(!session.showsBusy)
         switch kind {
         case .invert: return   // filtered out above: no editor to share
+        case .colorFill:
+            session.setColorFill(.white, layerID: id, documentID: session.document?.id)
+            _ = session.finishAdjustmentEditing(commit: true)
         case .levels:
             let edit = try #require(session.levels)
             await edit.histogramTask?.value
@@ -250,6 +253,10 @@ import Testing
         await session.beginAdjustmentEditing(id)
         switch kind {
         case .invert: return   // filtered out above: nothing to reopen
+        case .colorFill:
+            #expect(session.adjustmentOriginal?.colorFill == saved.colorFill)
+            session.setColorFill(.black, layerID: id, documentID: session.document?.id)
+            _ = session.finishAdjustmentEditing(commit: true)
         case .levels:
             #expect(session.levels?.settings == saved.levels)
             session.updateLevels(LevelsSettings(), preview: true)
@@ -284,7 +291,7 @@ import Testing
             session.updateHueSaturation(HueSaturationSettings(), preview: true)
             session.cancelHueSaturation()
         }
-        let persistent = kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
+        let persistent = kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
         if persistent {
             #expect(session.activeLayer?.adjustment != saved)
             session.undo()

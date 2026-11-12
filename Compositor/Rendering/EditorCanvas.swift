@@ -3461,6 +3461,13 @@ extension CanvasView {
         }
         // An adjustment re-colors what's under it, through its own mask and its folders' masks, at its opacity.
         func adjusted(_ below: CIImage, by layer: ImageLayer, adjustment: LayerAdjustment, folders: Bool) -> CIImage? {
+            if adjustment.kind == .colorFill {
+                guard let fill = GPUAdjustment.apply(adjustment, to: below, scale: placement.scale,
+                                                      mapping: placement.mapping, document: document.size) else { return nil }
+                let masked = covered(fill, over: CIImage.empty(), by: layer, folders: folders,
+                                     opacity: layer.effectiveOpacity(in: byID))
+                return GPUBlend.blend(masked, over: below, mode: session.displayedBlendMode(for: layer))
+            }
             var changed: CIImage
             if folders, Self.keptExactly.contains(adjustment.kind), let exact = exactAdjustments[layer.id], exact.key == exactLatest[layer.id],
                let placed = placement.place(exact.image, transform: LayerTransform(origin: .zero, size: document.size)) {

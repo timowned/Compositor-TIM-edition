@@ -582,6 +582,10 @@ nonisolated enum GPUAdjustment {
                 .cropped(to: extent)
         }
         switch adjustment.kind {
+        case .colorFill:
+            let color = adjustment.colorFill
+            let extent = document.map { CGRect(origin: .zero, size: $0).applying(mapping) } ?? image.extent
+            return CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue)).cropped(to: extent)
         case .levels:
             guard !adjustment.levels.isIdentity else { return image }
             // Enough entries that stepping between them stays well under one 8-bit level.

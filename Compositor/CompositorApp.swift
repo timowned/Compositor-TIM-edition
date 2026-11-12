@@ -380,6 +380,9 @@ struct CompositorApp: App {
                         // ⌃⌘F, as in Photoshop; ⌘F is the command palette.
                         .configuredKeyboardShortcut("f", modifiers: [.command, .control]).disabled(!session.canRepeatLastFilter)
                     Divider()
+                    Button("Color Fill…") { session.addAdjustment(.colorFill) }
+                        .disabled(!(session.canEditLayers || (session.dockedAdjustmentTitle != nil && session.canNavigateLayers)))
+                    Divider()
                     // Those that can also be adjustment layers, in that menu's order, then the rest.
                     let layered = AdjustmentKind.filters.compactMap(\.filterKind)
                     let others = FilterKind.allCases.filter { $0 != .contentAwareFill && !$0.isImageAdjustment && !layered.contains($0) }

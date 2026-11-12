@@ -17,7 +17,7 @@ extension UTType {
 
 nonisolated struct ProjectManifest: Codable, Sendable {
     /// The format version new saves write.
-    static let current = 23
+    static let current = 24
     /// Every version `load` accepts: each one a release has written (1 through `current`), and 27 from the
     /// GIF branch's own builds. Leaving out 15 and 16 once locked out projects saved by 1.5.4 and 1.5.5.
     /// The package-header and manifest checks both read this, so they can't drift apart when `current` is bumped.
@@ -400,6 +400,9 @@ actor ProjectStore {
                       filters.allSatisfy({ $0.isValid }) else { throw ProjectError.invalid }
             }
             if let adjustment = layer.adjustment {
+                guard (adjustment.kind != .colorFill && adjustment.fillColor == nil) || manifest.version >= 24 else {
+                    throw ProjectError.invalid
+                }
                 guard adjustment.blurPreserveTransparency == nil || manifest.version >= 22 else { throw ProjectError.invalid }
                 guard manifest.version >= 7, layer.isGroup != true, layer.imageFile == nil, adjustment.isValid else { throw ProjectError.invalid }
                 if adjustment.kind == .gaussianBlur || adjustment.kind == .motionBlur || adjustment.kind == .addNoise {

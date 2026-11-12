@@ -6,6 +6,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     case exposure = "Exposure", gradientMap = "Gradient Map", grain = "Grain", addNoise = "Add Noise"
     case gaussianBlur = "Gaussian Blur", motionBlur = "Motion Blur"
     case invert = "Invert"
+    case colorFill = "Color Fill"
     case blackWhite = "Black & White", colorBalance = "Color Balance"
     case progressiveBlur = "Progressive Blur", bloomGlow = "Bloom / Glow", rgbSplit = "RGB Split"
     case vignette = "Vignette", lensEffects = "Lens Effects", tonalContrast = "Tonal Contrast"
@@ -13,7 +14,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
     /// The menus' two groups, each in the order of the menu it comes from: the Image menu's color adjustments, then
     /// the Filter menu's filters.
     static let imageAdjustments: [Self] = [.curves, .levels, .hsv, .blackWhite, .colorBalance, .exposure, .gradientMap, .grain, .invert]
-    static let filters: [Self] = [.gaussianBlur, .motionBlur, .progressiveBlur, .sharpen, .reduceNoise, .addNoise, .vignette, .bloomGlow, .rgbSplit,
+    static let filters: [Self] = [.colorFill, .gaussianBlur, .motionBlur, .progressiveBlur, .sharpen, .reduceNoise, .addNoise, .vignette, .bloomGlow, .rgbSplit,
                                   .lensEffects, .tonalContrast]
     var symbol: String {
         switch self {
@@ -27,6 +28,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .motionBlur: return "wind"
         case .addNoise: return "circle.dotted"
         case .invert: return "circle.righthalf.filled"
+        case .colorFill: return "square.fill"
         case .blackWhite: return "circle.filled.pattern.diagonalline.rectangle"
         case .colorBalance: return "scale.3d"
         case .progressiveBlur: return "aqi.medium"
@@ -62,7 +64,7 @@ nonisolated enum AdjustmentKind: String, Codable, CaseIterable, Sendable {
         case .sharpen: return .sharpen
         case .reduceNoise: return .reduceNoise
         // Hue/Saturation and Levels have panels of their own; Invert has nothing to set.
-        case .hsv, .levels, .invert: return nil
+        case .hsv, .levels, .invert, .colorFill: return nil
         }
     }
 }
@@ -85,6 +87,12 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     var grainSettings: GrainSettings?
     var blackWhiteSettings: BlackWhiteSettings?
     var colorBalanceSettings: ColorBalanceSettings?
+    /// Version 24: the color of a canvas-sized solid fill.
+    var fillColor: AdjustmentColor?
+    var colorFill: AdjustmentColor {
+        get { fillColor ?? AdjustmentColor(red: 0, green: 0, blue: 0) }
+        set { fillColor = newValue }
+    }
     // Optional so projects created before blur adjustments continue to decode unchanged.
     var blurRadius: Double?
     /// Version 22: keep the original alpha while Gaussian Blur softens colors. Missing means false.
@@ -174,7 +182,7 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
         }
         && resolvedHSV.bands.values.allSatisfy { $0.handles.allSatisfy { $0.isFinite } }
         && levels.ranges.count == 4 && levels.ranges.allSatisfy { $0 == $0.normalized } && curves.isValid
-        && exposure.isValid && gradientMap.isValid && grain.isValid && blackWhite.isValid && colorBalance.isValid
+        && colorFill.isValid && exposure.isValid && gradientMap.isValid && grain.isValid && blackWhite.isValid && colorBalance.isValid
         && gaussianRadius.isFinite && (0.1...250).contains(gaussianRadius)
         && resolvedMotionAngle.isFinite && (-90...90).contains(resolvedMotionAngle)
         && resolvedMotionDistance.isFinite && (1...2000).contains(resolvedMotionDistance)
@@ -196,6 +204,9 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     /// Exposure exactly on HDR ones; through its color lookup when its channels mix; otherwise run several times and
     /// read between (`DeepLayer.run`).
     func applySixteenBit(_ image: CGImage, region: CGRect? = nil, scale: CGFloat = 1, document: CGSize? = nil) throws -> CGImage {
+        if kind == .colorFill {
+            return try apply(image, region: region, scale: scale, sixteenBit: true, document: document)
+        }
         if [.gaussianBlur, .motionBlur, .progressiveBlur, .bloomGlow, .lensEffects, .sharpen].contains(kind) {
             return try apply(image, region: region, scale: scale, sixteenBit: true, document: document)
         }
@@ -209,6 +220,13 @@ nonisolated struct LayerAdjustment: Codable, Equatable, Sendable {
     func apply(_ image: CGImage, region: CGRect? = nil, scale: CGFloat = 1, sixteenBit: Bool = false,
                document: CGSize? = nil) throws -> CGImage {
         switch kind {
+        case .colorFill:
+            let color = colorFill
+            let output = CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue))
+                .cropped(to: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return try sixteenBit
+                ? DeepLayer.render(output, width: image.width, height: image.height, hdr: DeepLayer.isHDR(image))
+                : PixelAdjust.render(output, width: image.width, height: image.height, isMask: false)
         case .hsv:
             return try HueSaturationFilter.run(HueSaturationJob(image: image,
                 settings: resolvedHSV,
@@ -281,6 +299,7 @@ extension EditorSession {
         if kind == .gradientMap {
             adjustment.gradientMap = GradientMapSettings(shadows: AdjustmentColor(foregroundColor), highlights: AdjustmentColor(backgroundColor))
         }
+        if kind == .colorFill { adjustment.colorFill = AdjustmentColor(foregroundColor) }
         if kind == .grain { adjustment.grain.seed = .random(in: .min ... .max) }
         if kind == .addNoise { adjustment.resolvedNoiseSeed = .random(in: .min ... .max) }
         // Progressive Blur's line and RGB Split's center start on the canvas, as the filters' do on a layer.

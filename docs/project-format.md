@@ -1,8 +1,8 @@
-# Compositor project format, versions 1–23
+# Compositor project format, versions 1–24
 
 A `.comp` file is a macOS document package containing `manifest.json` and an `images/` directory of `<layer UUID>.png` assets.
 
-The manifest identifies `com.compositor.project`, version `23` for new saves (versions `1`–`22` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
+The manifest identifies `com.compositor.project`, version `24` for new saves (versions `1`–`23` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
 
 Embedded PNGs preserve source pixels and transparency; transforms remain separate. Projects survive moving or deleting imported source photos. Saving uses a coordinated atomic package replacement. Unsupported versions, invalid metadata, missing assets, unsafe paths, and oversized data are rejected before replacing the live document.
 
@@ -77,3 +77,6 @@ Version 22 adds optional `smartFilters` to raster layer records. It is an ordere
 A stack may contain at most 100 operations with unique IDs within its layer; unsupported kinds, invalid settings, duplicate IDs and stacks attached to folders, adjustment layers, live shapes, live text, animations or layers without pixels are rejected. Missing stacks default to empty. Versions before 22 cannot contain this metadata. The stack is separate from the image asset: project saves always embed the original raster pixels, while flattened exports evaluate the stack. Duplicating or copying a layer copies its settings and assigns independent filter IDs. The filter panel previews metadata temporarily; Apply records one undoable edit, and Cancel restores the prior stack. Expansion and selection state are session-only.
 
 Version 23 preserves explicitly created empty Smart Filter stacks as `smartFilters: []`. Missing metadata is an ordinary layer; nonempty version 22 stacks continue to work. Create Smart Filter initializes the editable stack without adding an effect or changing pixels.
+
+
+Version 24 adds the `Color Fill` adjustment kind. Its optional `fillColor` object stores `red`, `green`, and `blue` as finite sRGB values from 0 to 1. Missing color defaults to black. A new Color Fill starts with the foreground color. It paints the entire canvas, including transparent areas, through its layer opacity, blend mode, raster mask, clipping mask, and folder masks. The layer has no image asset. Its color remains editable in Adjustments. Files declaring versions 1–23 cannot contain this kind or field.

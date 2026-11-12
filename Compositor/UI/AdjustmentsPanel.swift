@@ -51,7 +51,9 @@ struct AdjustmentsPanel: View {
     }
 
     @ViewBuilder private var editor: some View {
-        if session.levels != nil {
+        if let id = session.adjustmentEditingID, session.adjustmentOriginal?.kind == .colorFill {
+            ColorFillControls(session: session, layerID: id, documentID: session.document?.id)
+        } else if session.levels != nil {
             LevelsSheet(session: session, docked: true)
         } else if session.hueSaturation != nil {
             HueSaturationSheet(session: session, docked: true)

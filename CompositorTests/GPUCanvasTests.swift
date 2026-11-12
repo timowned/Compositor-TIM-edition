@@ -77,6 +77,26 @@ import Testing
         return session
     }
 
+    @Test(arguments: [LayerBlendMode.normal, .multiply, .screen])
+    func colorFillMatchesTheCPUWithOpacityAndMasks(_ mode: LayerBlendMode) throws {
+        let session = EditorSession()
+        session.viewport.resize(to: CGSize(width: 500, height: 400), backingScale: 2, documentSize: nil)
+        session.createDocument(width: 120, height: 90)
+        if mode != .normal {
+            let backdrop = try pattern(120, 90, seed: 1, alpha: true)
+            session.insert(ImportedImage(image: backdrop, thumbnail: backdrop, name: "Backdrop"))
+        }
+        var fill = ImageLayer(name: "Color Fill", blankSize: CGSize(width: 120, height: 90))
+        fill.adjustment = LayerAdjustment(kind: .colorFill)
+        fill.adjustment?.colorFill = AdjustmentColor(red: 0.2, green: 0.7, blue: 0.9)
+        fill.opacity = 0.6
+        fill.blendMode = mode
+        fill.mask = LayerMask(asset: try LayerMask.asset(from: gradientMask(120, 90)))
+        session.document?.layers.append(fill)
+        let result = try compare(session, name: "color-fill-\(mode.rawValue)")
+        #expect(result.mean < 1.5 && result.over < 0.01)
+    }
+
     private struct Difference { let mean: Double; let over: Double }
 
     /// Both canvases drawn for `session`; the share of pixels more than 12 levels apart, and the mean difference.

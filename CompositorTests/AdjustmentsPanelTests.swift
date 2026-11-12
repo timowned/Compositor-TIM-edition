@@ -86,7 +86,7 @@ import Testing
         #expect(session.adjustmentEditingID == id)
     }
 
-    @Test(arguments: [AdjustmentKind.curves, .levels, .hsv])
+    @Test(arguments: [AdjustmentKind.curves, .levels, .hsv, .colorFill])
     func clippingReloadsTheMountedAdjustmentEditor(_ kind: AdjustmentKind) async throws {
         let session = try pixelSession()
         let base = try #require(session.activeLayerID)
@@ -120,7 +120,7 @@ import Testing
             #expect(session.showsAdjustmentTab)
             #expect(session.activeLayer?.maskSourceID == (clipped ? base : nil))
             #expect(session.activeLayer?.adjustment == adjustment)
-            #expect(session.levels != nil || session.hueSaturation != nil || session.filterEdit != nil)
+            #expect(kind == .colorFill || session.levels != nil || session.hueSaturation != nil || session.filterEdit != nil)
         }
     }
 
