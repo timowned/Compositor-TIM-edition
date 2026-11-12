@@ -86,6 +86,44 @@ import Testing
         #expect(session.adjustmentEditingID == id)
     }
 
+    @Test(arguments: [AdjustmentKind.curves, .levels, .hsv])
+    func clippingReloadsTheMountedAdjustmentEditor(_ kind: AdjustmentKind) async throws {
+        let session = try pixelSession()
+        let base = try #require(session.activeLayerID)
+        let host = NSHostingView(rootView: AdjustmentsSidebar(session: session, width: 320))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+
+        func waitForEditor() async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while session.adjustmentOriginal == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(session.adjustmentOriginal?.kind == kind)
+        }
+
+        session.addAdjustment(kind)
+        let id = try #require(session.activeLayerID)
+        try await waitForEditor()
+        let adjustment = try #require(session.activeLayer?.adjustment)
+        for clipped in [true, false, true] {
+            session.toggleClippingMask(id)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while session.adjustmentNavigationPending, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await waitForEditor()
+            #expect(session.activeLayerID == id)
+            #expect(session.showsAdjustmentTab)
+            #expect(session.activeLayer?.maskSourceID == (clipped ? base : nil))
+            #expect(session.activeLayer?.adjustment == adjustment)
+            #expect(session.levels != nil || session.hueSaturation != nil || session.filterEdit != nil)
+        }
+    }
+
     @Test func newAdjustmentCanBeClippedWithoutReselectingIt() async throws {
         let session = try pixelSession()
         let base = try #require(session.activeLayerID)

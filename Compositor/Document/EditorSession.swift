@@ -230,7 +230,7 @@ final class EditorSession {
     var dockedAdjustmentRevision = 0 {
         didSet { if dockedAdjustmentTitle != nil { showsAdjustmentTab = true } }
     }
-    @ObservationIgnored var adjustmentEditGeneration = 0
+    var adjustmentEditGeneration = 0
     var adjustmentNavigationPending = false
     var adjustmentResolutionPresented = false
     /// The layer whose effects panel is open.

@@ -23,7 +23,8 @@ struct AdjustmentsSidebar: View {
         .onChange(of: visible) { _, shown in
             if shown { session.showAdjustmentsTab() } else { session.showLayersTab() }
         }
-        .task(id: session.adjustmentEditingID) {
+        // Clipping can finish and reopen the same layer between two view updates.
+        .task(id: session.adjustmentEditGeneration) {
             if let id = session.adjustmentEditingID { await session.beginAdjustmentEditing(id) }
         }
     }
