@@ -814,10 +814,13 @@ final class CanvasView: NSView {
                 return nil
             }
             // Brush size ([ ]) and hardness (Shift-[ ]); with focus on the canvas its own keyDown handles them.
-            guard (self.session.tool.isBrushTool), self.session.levels == nil, window.firstResponder !== self,
+            guard self.session.usesBrushSizeKeys, self.session.levels == nil, window.firstResponder !== self,
                   ["[", "]", "{", "}"].contains(key) else { return originalEvent }
-            if key == "[" || key == "]" { self.session.changeBrushSize(increase: key == "]") }
+            if self.session.isQuickSelection {
+                if key == "[" || key == "]" { self.session.changeSelectionBrushSize(increase: key == "]") }
+            } else if key == "[" || key == "]" { self.session.changeBrushSize(increase: key == "]") }
             else { self.session.changeBrushHardness(increase: key == "}") }
+            self.updateBrushCursor()
             return nil
         }
     }
@@ -849,6 +852,7 @@ final class CanvasView: NSView {
     /// `location` is the pointer in view coordinates, when an event supplies it.
     private func lassoCursor(flags: NSEvent.ModifierFlags, at location: CGPoint? = nil) -> NSCursor {
         let mode = session.lassoCursorMode(shift: flags.contains(.shift), option: flags.contains(.option))
+        if session.isQuickSelection, !flags.contains(.command) { return Self.hiddenCursor }
         if selectionDragStart != nil { return Self.moveSelectionCursor }
         if pixelDragStart != nil { return pixelDragCursor(duplicate: session.pixelMove?.duplicate == true) }
         if flags.contains(.command) || mode == .replace, let document = session.document,
@@ -1605,8 +1609,9 @@ final class CanvasView: NSView {
         hoverTrackingArea = area
     }
     private func updateBrushCursor() {
-        let shows = session.tool.isBrushTool && !spaceHeld && !picking && middlePanPoint == nil && middleZoom == nil
-        let diameter = session.brushStroke?.settings.diameter ?? session.brushSettings.diameter
+        let shows = session.usesBrushSizeKeys && !spaceHeld && !picking && middlePanPoint == nil && middleZoom == nil
+        let diameter = session.isQuickSelection ? session.quickSelectionDiameter
+            : session.brushStroke?.settings.diameter ?? session.brushSettings.diameter
         // Clone Stamp also marks where it is copying from and, between strokes, previews inside
         // the circle what a click would stamp there.
         var sample: CGPoint?
@@ -1624,7 +1629,8 @@ final class CanvasView: NSView {
         brushCursor.update(point: shows ? brushPointer : nil, diameter: max(1, diameter * session.viewport.pointsPerPixel),
                            sample: sample, preview: preview, previewOpacity: session.brushSettings.opacity,
                            tip: preview == nil ? nil : cloneTip(diameter: diameter, hardness: session.brushSettings.hardness),
-                           hardness: brushTipDrag?.hardnessShown == true ? session.brushSettings.hardness : nil)
+                           hardness: brushTipDrag?.hardnessShown == true ? session.brushSettings.hardness : nil,
+                           selectionMode: session.isQuickSelection ? session.displayedSelectionMode : nil)
     }
 
     private var cloneTipCache: (diameter: CGFloat, hardness: CGFloat, image: CGImage?)?
@@ -1716,6 +1722,10 @@ final class CanvasView: NSView {
         }
         if picking { pickCursor.set(); return }
         if session.tool.isSelectionTool {
+            if session.isQuickSelection {
+                brushPointer = convert(event.locationInWindow, from: nil)
+                updateBrushCursor()
+            }
             // Keys may have changed while the app was in the background.
             session.updateHeldSelectionKeys(shift: event.modifierFlags.contains(.shift), option: event.modifierFlags.contains(.option))
             lassoCursor(flags: event.modifierFlags, at: convert(event.locationInWindow, from: nil)).set()
@@ -2026,8 +2036,14 @@ final class CanvasView: NSView {
         }
     }
     override func mouseDragged(with event: NSEvent) {
-        guard session.document != nil else { return }
+        guard let document = session.document else { return }
         let point = convert(event.locationInWindow, from: nil)
+        if session.quickSelectionStroke != nil {
+            session.continueQuickSelection(to: session.viewport.documentPoint(from: point, documentSize: document.size))
+            brushPointer = point
+            updateBrushCursor()
+            return
+        }
         if session.filterEdit?.drawingCameraRawGeometryGuide == true, session.filterEdit?.cameraRawGuideDraft != nil,
            let document = session.document {
             session.continueCameraRawGeometryGuide(to: session.viewport.documentPoint(from: point, documentSize: document.size))
@@ -2276,6 +2292,12 @@ final class CanvasView: NSView {
         window?.invalidateCursorRects(for: self)
     }
     override func mouseUp(with event: NSEvent) {
+        if session.quickSelectionStroke != nil, let document = session.document {
+            session.continueQuickSelection(to: session.viewport.documentPoint(
+                from: convert(event.locationInWindow, from: nil), documentSize: document.size))
+            session.finishQuickSelection()
+            return
+        }
         if rgbSplitDrag || volumetricDrag {
             rgbSplitDrag = false
             volumetricDrag = false
@@ -2400,6 +2422,11 @@ final class CanvasView: NSView {
         let physicalKey = event.keyCode
         guard let event = ShortcutSettings.shared.canvasEvent(event) else { return }
         if handleKeyboardZoom(event) { return }
+        if event.keyCode == 53, session.quickSelectionStroke != nil {
+            session.cancelQuickSelection()
+            synchronizeDisplay()
+            return
+        }
         if event.keyCode == 53, textBoxAnchor != nil { textBoxAnchor = nil; textBoxRect = nil; needsDisplay = true; return }
         if event.keyCode == 53, session.textDraft != nil { session.cancelText(); return }
         // A drag session swallows the flagsChanged that says Option was let go, which left the canvas thinking it
@@ -2503,6 +2530,8 @@ final class CanvasView: NSView {
             case "l": if !event.isARepeat { session.pressLassoKey(); refreshLassoCursor() }
             case let key? where Int(key) != nil && session.usesOpacityKeys:
                 session.typeOpacityDigit(Int(key) ?? 0)
+            case "[" where session.isQuickSelection: session.changeSelectionBrushSize(increase: false); updateBrushCursor()
+            case "]" where session.isQuickSelection: session.changeSelectionBrushSize(increase: true); updateBrushCursor()
             case "[" where session.tool.isBrushTool: session.changeBrushSize(increase: false)
             case "]" where session.tool.isBrushTool: session.changeBrushSize(increase: true)
             // Shift turns [ and ] into { and }.
@@ -2529,6 +2558,7 @@ final class CanvasView: NSView {
         } else { super.keyUp(with: event) }
     }
     override func resignFirstResponder() -> Bool {
+        session.cancelQuickSelection()
         if !session.isProjectBusy { session.cancelBrush() }
         brushPointer = nil
         updateBrushCursor()
@@ -2641,6 +2671,14 @@ final class CanvasView: NSView {
     /// the mode: Shift adds, Option subtracts.
     private func lassoMouseDown(at point: CGPoint, event: NSEvent) {
         guard let document = session.document else { return }
+        if session.isQuickSelection, !event.modifierFlags.contains(.command) {
+            let mode = session.selectionMode(shift: event.modifierFlags.contains(.shift),
+                                             option: event.modifierFlags.contains(.option))
+            session.beginQuickSelection(at: session.viewport.documentPoint(from: point, documentSize: document.size), mode: mode)
+            brushPointer = point
+            updateBrushCursor()
+            return
+        }
         // A Shift held at the press means Add; for the Marquee it squares only once pressed afresh.
         marqueeConstrainArmed = !event.modifierFlags.contains(.shift)
         marqueeDragPixel = nil
@@ -2666,6 +2704,7 @@ final class CanvasView: NSView {
                 Task { await session.selectObject(at: pixel, mode: mode); synchronizeDisplay(); refreshLassoCursor() }
                 return
             }
+            if session.isQuickSelection { return }
             if session.tool == .wand {
                 Task { await session.magicWand(at: pixel, mode: mode); synchronizeDisplay(); refreshLassoCursor() }
                 return

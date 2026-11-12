@@ -20,13 +20,14 @@ struct LassoControls: View {
                     }
                     if session.tool == .wand {
                         Picker("Mode", selection: Binding(get: { session.wandMode }, set: { mode in
+                            session.cancelQuickSelection()
                             session.cancelLasso()
                             session.wandMode = mode
                         })) {
                             ForEach(WandMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
                         .pickerStyle(.segmented).labelsHidden().fixedSize()
-                        .help("Press Tab to switch between Wand and Object")
+                        .help("Press Tab to cycle Wand, Object, and Quick Selection")
                     }
                     if session.tool == .lasso {
                         Picker("Lasso", selection: Binding(get: { session.lassoKind }, set: { kind in
@@ -40,11 +41,15 @@ struct LassoControls: View {
                     }
                     // Shows held Shift/Option (or an outline's mode) live; clicking sets the choice.
                     Picker("Mode", selection: Binding(get: { session.displayedSelectionMode },
-                                                      set: { session.selectionModeChoice = $0 })) {
+                                                      set: {
+                                                          if session.isQuickSelection { session.quickSelectionModeChoice = $0 }
+                                                          else { session.selectionModeChoice = $0 }
+                                                      })) {
                         ForEach(SelectionMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                                                       .pickerStyle(.segmented).labelsHidden().fixedSize()
                                                       .help("Hold Shift to add or Option to subtract for one outline")
+                    if session.isQuickSelection { quickSelectionControls }
                     if session.tool == .wand, session.wandMode == .wand { wandControls }
                     if session.tool == .wand, session.wandMode == .object { objectSelectionControls }
                     // Rectangles snap to whole pixels, so smoothing doesn't apply (as in Photoshop); ellipses curve.
@@ -65,6 +70,24 @@ struct LassoControls: View {
         }
         .padding(.horizontal, 18).toolHeaderBar().releasesFocusOnCommit(session)
         .disabled(session.showsBusy || session.document == nil)
+    }
+
+    private var quickSelectionControls: some View {
+        HStack(spacing: 12) {
+            Text("Brush Size").scrubbable(sensitivity: 1, value: $session.quickSelectionDiameter, range: 1...1000)
+            TextField("Brush Size", value: Binding<Double>(get: { Double(session.quickSelectionDiameter) }, set: {
+                session.quickSelectionDiameter = $0.isFinite ? CGFloat(min(1000, max(1, $0))) : 30
+            }), format: .number.precision(.fractionLength(0)))
+                .frame(width: ToolHeaderStyle.threeDigits).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("quickSelectionSize")
+                .help("Quick Selection brush diameter in canvas pixels. Use [ and ] to resize.")
+            Picker("Sample", selection: $session.quickSelectionSampleAllLayers) {
+                Text("This Layer").tag(false)
+                Text("All Layers").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help("Read the active layer, or all visible layers.")
+        }
     }
 
     /// Tolerance, sample size, which pixels to read, and whether matches must connect.

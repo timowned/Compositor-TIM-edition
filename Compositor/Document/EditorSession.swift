@@ -105,7 +105,7 @@ enum NavigationTool: String, CaseIterable {
     /// Tools that draw and edit selections, sharing modifiers, moving, and nudging.
     var isSelectionTool: Bool { self == .marquee || self == .lasso || self == .wand }
     var symbol: String { self == .type ? "textformat" : self == .eyedropper ? "eyedropper" : self == .marquee ? "rectangle.dashed" : self == .lasso ? "lasso" : self == .wand ? "wand.and.stars" : self == .brush ? "paintbrush.pointed" : self == .spotHealing ? "bandage" : self == .cloneStamp ? "seal" : self == .blur ? "drop" : self == .gradient ? "square.bottomhalf.filled" : self == .shape ? "square.on.circle" : self == .crop ? "crop" : self == .move ? "arrow.up.left.and.arrow.down.right" : self == .hand ? "hand.raised" : "magnifyingglass" }
-    var label: String { self == .type ? "Type (T)" : self == .eyedropper ? "Eyedropper (I)" : self == .marquee ? "Marquee (M)" : self == .lasso ? "Lasso (L)" : self == .wand ? "Magic (W) · Tab switches Wand and Object" : self == .brush ? "Brush (B) · Eraser (E)" : self == .spotHealing ? "Spot Healing Brush (J)" : self == .cloneStamp ? "Clone Stamp (S) · Option-click sets the source" : self == .blur ? "Smear (R)" : self == .gradient ? "Gradient (G)" : self == .shape ? "Shape (U) · Shift-U switches Rectangle/Ellipse" : self == .crop ? "Crop (C)" : self == .move ? "Move / Transform (V)" : self == .hand ? "Hand (H)" : "Zoom (Z)" }
+    var label: String { self == .type ? "Type (T)" : self == .eyedropper ? "Eyedropper (I)" : self == .marquee ? "Marquee (M)" : self == .lasso ? "Lasso (L)" : self == .wand ? "Magic (W) · Tab cycles Wand, Object, and Quick Selection" : self == .brush ? "Brush (B) · Eraser (E)" : self == .spotHealing ? "Spot Healing Brush (J)" : self == .cloneStamp ? "Clone Stamp (S) · Option-click sets the source" : self == .blur ? "Smear (R)" : self == .gradient ? "Gradient (G)" : self == .shape ? "Shape (U) · Shift-U switches Rectangle/Ellipse" : self == .crop ? "Crop (C)" : self == .move ? "Move / Transform (V)" : self == .hand ? "Hand (H)" : "Zoom (Z)" }
 }
 
 private struct GIFLayerTimelineState {
@@ -124,6 +124,7 @@ final class EditorSession {
     var document: CanvasDocument? {
         willSet {
             if document?.id != newValue?.id {
+                cancelQuickSelection()
                 invalidateAdjustmentEditors()
                 finishOpacityEdit()
                 visibilityIsolation = nil
@@ -282,7 +283,7 @@ final class EditorSession {
     var canStartProjectOperation: Bool {
         _ = showsBusy
         return smartFilterEditing == nil && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting
-            && brushStroke == nil && warpStroke == nil && (levels == nil || dockedAdjustmentTitle != nil)
+            && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && (levels == nil || dockedAdjustmentTitle != nil)
             && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil
             && (adjustmentEditingID == nil || isPersistentAdjustmentEditing) && !showsConversionSheet
     }
@@ -365,8 +366,16 @@ final class EditorSession {
     func symbol(for tool: NavigationTool) -> String {
         tool == .brush && brushMode == .erase ? "eraser" : tool.symbol
     }
-    /// The Magic tool's two modes: Wand selects by color, Object traces the object under the pointer (Tab).
-    var wandMode: WandMode = .wand
+    /// The Magic tool's click and brush modes (Tab cycles through them).
+    var wandMode: WandMode = .wand {
+        didSet { if wandMode != oldValue { cancelQuickSelection() } }
+    }
+    var quickSelectionDiameter: CGFloat = 30
+    var quickSelectionSampleAllLayers = false
+    var quickSelectionModeChoice: SelectionMode = .add
+    var quickSelectionStroke: QuickSelectionStroke? {
+        didSet { if quickSelectionStroke == nil { resumeFileRequests() } }
+    }
     /// Clone Stamp: the source Option-click set (document pixels), its options, and — once a
     /// stroke has started — the offset from brush to source that aligned strokes keep.
     var cloneSource: CGPoint?
@@ -498,7 +507,7 @@ final class EditorSession {
     /// Nothing in progress for Escape to cancel (a transform, crop, lasso, shape, gradient, stroke or text), so in
     /// fullscreen it leaves fullscreen instead.
     var escapeHasNothingToCancel: Bool {
-        textDraft == nil && levels == nil && brushStroke == nil && warpStroke == nil && lassoDraft == nil
+        textDraft == nil && levels == nil && quickSelectionStroke == nil && brushStroke == nil && warpStroke == nil && lassoDraft == nil
             && shapeDraft == nil && gradientEdit == nil && cropRect == nil && guideDrag == nil && transformEdit == nil
             && pixelMove == nil
     }
@@ -589,8 +598,9 @@ final class EditorSession {
         revealActiveLayer()
     }
     func selectTool(_ value: NavigationTool) {
+        if tool != value { cancelQuickSelection() }
         if tool != value, !finishText() { return }
-        guard !isProjectBusy, brushStroke == nil, warpStroke == nil, levels == nil else { return }
+        guard !isProjectBusy, quickSelectionStroke == nil, brushStroke == nil, warpStroke == nil, levels == nil else { return }
         if tool != value { commitTransform(); cancelCrop(); resolveGradient(); cancelLasso(); cancelShape() }
         let from = Self.tipFamily(tool), to = Self.tipFamily(value)
         if from != to, let parked = parkedBrushTips[to] {
@@ -618,7 +628,7 @@ final class EditorSession {
     /// Tab steps the current tool through its own modes — the setting sitting at the left of its tool bar. Tools
     /// without modes (Move, Crop, Type, Eyedropper, Hand, Zoom) ignore it.
     func cycleToolMode() {
-        guard !isProjectBusy, brushStroke == nil, warpStroke == nil else { return }
+        guard !isProjectBusy, quickSelectionStroke == nil, brushStroke == nil, warpStroke == nil else { return }
         func next<T: CaseIterable & Equatable>(_ value: T) -> T where T.AllCases.Index == Int {
             let all = Array(T.allCases)
             let index = all.firstIndex(of: value) ?? 0
@@ -863,7 +873,7 @@ final class EditorSession {
     var canUseHistory: Bool {
         _ = brushRevision
         _ = showsBusy
-        return smartFilterEditing == nil && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
+        return smartFilterEditing == nil && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
     }
     var canUndo: Bool { canUseHistory && (history.canUndo || gradientEdit != nil) }
     var canRedo: Bool { canUseHistory && history.canRedo }
@@ -927,7 +937,7 @@ final class EditorSession {
     /// stop it.
     var canEditLayersOnceTransformCommitted: Bool {
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && document != nil && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
+        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && document != nil && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
     }
 
     func addBlankLayer() {

@@ -12,18 +12,21 @@ final class BrushCursorOverlay: NSView {
     private static let markerReach: CGFloat = 7
     /// While hardness is being dragged: the fraction of the radius painted at full strength, shown as an inner ring.
     private var hardness: CGFloat?
+    private var selectionMode: SelectionMode?
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func update(point: CGPoint?, diameter: CGFloat, sample: CGPoint? = nil, preview: CGImage? = nil,
-                previewOpacity: CGFloat = 1, tip: CGImage? = nil, hardness: CGFloat? = nil) {
+                previewOpacity: CGFloat = 1, tip: CGImage? = nil, hardness: CGFloat? = nil,
+                selectionMode: SelectionMode? = nil) {
         let next = point.map { CGRect(x: $0.x - diameter / 2, y: $0.y - diameter / 2, width: diameter, height: diameter) }
-        if circle != next || self.preview !== preview || self.previewOpacity != previewOpacity || self.tip !== tip || self.hardness != hardness {
+        if circle != next || self.preview !== preview || self.previewOpacity != previewOpacity || self.tip !== tip || self.hardness != hardness || self.selectionMode != selectionMode {
             if let circle { setNeedsDisplay(circle.insetBy(dx: -3, dy: -3)) }
             circle = next
             self.preview = preview
             self.previewOpacity = previewOpacity
             self.tip = tip
             self.hardness = hardness
+            self.selectionMode = selectionMode
             if let next { setNeedsDisplay(next.insetBy(dx: -3, dy: -3)) }
         }
         if marker != sample {
@@ -62,6 +65,19 @@ final class BrushCursorOverlay: NSView {
             context.setStrokeColor(NSColor.black.cgColor)
             context.setLineWidth(1)
             context.strokeEllipse(in: circle)
+            if let selectionMode {
+                for (width, color) in [(CGFloat(3), NSColor.black), (CGFloat(1), NSColor.white)] {
+                    context.setStrokeColor(color.cgColor)
+                    context.setLineWidth(width)
+                    context.move(to: CGPoint(x: circle.midX - 3, y: circle.midY))
+                    context.addLine(to: CGPoint(x: circle.midX + 3, y: circle.midY))
+                    if selectionMode != .subtract {
+                        context.move(to: CGPoint(x: circle.midX, y: circle.midY - 3))
+                        context.addLine(to: CGPoint(x: circle.midX, y: circle.midY + 3))
+                    }
+                    context.strokePath()
+                }
+            }
             if let hardness, hardness > 0 {
                 let inset = circle.width * (1 - hardness) / 2
                 let inner = circle.insetBy(dx: inset, dy: inset)
