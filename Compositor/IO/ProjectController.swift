@@ -334,6 +334,10 @@ final class ProjectController {
             do {
                 let quickLook = await ImageExporter.shared.quickLookImages(snapshot)
                 try await ProjectStore.shared.save(snapshot, to: destination, quickLook: quickLook)
+                if let quickLook {
+                    let badge = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+                    ProjectFinderIcon.update(at: destination, preview: quickLook.preview, badge: badge)
+                }
                 session.projectURL = destination
                 session.history.markSaved(revision)
                 saveGeneration += 1
