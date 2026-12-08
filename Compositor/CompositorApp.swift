@@ -109,6 +109,10 @@ struct CompositorApp: App {
                         .configuredKeyboardShortcut("s", modifiers: [.command, .shift])
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)
                     Divider()
+                    Button("Export with Airu…") { Task { await applicationDelegate.projects.exportWithAiru() } }
+                        .disabled(session.document == nil || !applicationDelegate.projects.canStart || !AiruExporter.isAvailable)
+                        .help(AiruExporter.isAvailable ? "Export using Airu’s verified compression" : "Airu export requires Apple Silicon and macOS 27 or later")
+                    Divider()
                     Button("Export PNG…") { Task { await applicationDelegate.projects.exportPNG() } }
                         .configuredKeyboardShortcut("e", modifiers: [.command, .shift])
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)

@@ -184,6 +184,43 @@ final class ProjectController {
         } catch { await showError("Couldn’t export", error: error) }
     }
 
+    /// Airu compresses a captured merged canvas; selections and later document changes never change that export.
+    func exportWithAiru() async {
+        guard let window, session.document != nil, await begin() else { return }
+        defer { session.isProjectBusy = false }
+        guard let snapshot = session.projectSnapshot() else { return }
+        let name = (session.projectURL ?? session.sourceImageURL)?.deletingPathExtension().lastPathComponent ?? "Untitled"
+        let directory = session.projectURL == nil ? session.sourceImageURL?.deletingLastPathComponent() : nil
+        do {
+            let raster = try await ImageExporter.shared.render(snapshot)
+            let chosen: AiruExportResult? = await withCheckedContinuation { continuation in
+                let sheet = NSWindow()
+                sheet.styleMask = [.titled, .fullSizeContentView]
+                sheet.title = "Export with Airu"
+                sheet.titleVisibility = .hidden
+                sheet.contentViewController = NSHostingController(rootView: AiruExportSheet(raster: raster) { chosen in
+                    window.endSheet(sheet)
+                    sheet.orderOut(nil)
+                    sheet.contentViewController = nil
+                    continuation.resume(returning: chosen)
+                })
+                window.beginSheet(sheet)
+            }
+            guard let chosen else { return }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [chosen.format.type]
+            panel.canCreateDirectories = true
+            panel.isExtensionHidden = false
+            panel.title = "Export with Airu"
+            panel.nameFieldStringValue = name + "." + chosen.format.fileExtension
+            panel.directoryURL = directory
+            guard await run(panel), let url = panel.url else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            try await ImageExporter.shared.write(chosen.data, to: url)
+        } catch { await showError("Couldn’t export with Airu", error: error) }
+    }
+
     /// The format this document was last exported in, offered first next time.
     private var exportedFormat: ExportFormat?
     /// The format Export As last used in any document, remembered between launches.
