@@ -17,6 +17,12 @@ struct LayersPanel: View {
                 Divider()
             }
             LayerAppearanceControls(session: session, layerID: session.activeLayerID).id(session.activeLayerID)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.layerControlsFrame = $0 }
+                // A layer drag that left the list and comes back over the controls is the list's again.
+                // It reaches a few points down, over the divider and the list's top edge: in the gap between the two, the
+                // window's own drop briefly took the drag, showing it small with a "+". It's put in place as the row is
+                // picked up, rather than as the drag leaves the list, which came a frame late for a drag turned straight back.
+                .overlay { if session.layerDragIsOutside { LayerDropForwarder(session: session).padding(.bottom, -6) } }
             Divider()
             if let layers = session.document?.layers, !layers.isEmpty {
                 if session.isFilteringLayers, session.filteredLayerRows.isEmpty {
@@ -72,6 +78,7 @@ private struct LayersUnavailableView<Content: View>: View {
 
 /// The buttons under the layers: new layer, folder, mask, adjustment and filter layers, effects, and delete.
 struct LayersFooter: View {
+    static let height: CGFloat = 48
     let session: EditorSession
 
     var body: some View {
@@ -115,6 +122,7 @@ struct LayersFooter: View {
         }
         .buttonStyle(.plain).foregroundStyle(.secondary)
         .padding(.horizontal, 6).padding(.vertical, 4)
+        .frame(height: Self.height)
     }
 }
 
@@ -132,7 +140,7 @@ struct FooterMenu<Icon: View>: View {
                 icon()
                 Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
             }
-            .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.white.opacity(0.5)))
+            .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(CompositorAppearance.ink.opacity(0.5)))
             .background(FooterMenuAnchorView(anchor: anchor))
             // As wide as a pop-up button's, its arrow taking the room the plain buttons give to padding; as tall as theirs.
             .padding(.horizontal, 4).padding(.vertical, 12)
@@ -222,7 +230,7 @@ struct FooterIcon: View {
         // Disabled, as dim as the menus' icons (a quarter-strength white, measured): SwiftUI halves a disabled
         // button's own color again, so the button asks for half-strength white.
         Image(systemName: systemName)
-            .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.white.opacity(0.5)))
+            .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(CompositorAppearance.ink.opacity(0.5)))
             .footerHitArea()
     }
 }

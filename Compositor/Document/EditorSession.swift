@@ -1,11 +1,12 @@
 import SwiftUI
+import AVFoundation
 import UniformTypeIdentifiers
 
 struct ImageLayer: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.name == rhs.name && lhs.isVisible == rhs.isVisible && lhs.transform == rhs.transform
             && lhs.asset?.image === rhs.asset?.image && lhs.parentID == rhs.parentID && lhs.isGroup == rhs.isGroup && lhs.opacity == rhs.opacity && lhs.blendMode == rhs.blendMode && lhs.mask == rhs.mask && lhs.maskSourceID == rhs.maskSourceID && lhs.adjustment == rhs.adjustment && lhs.shape == rhs.shape && lhs.text == rhs.text && lhs.effects == rhs.effects
-            && lhs.gifAnimation == rhs.gifAnimation && lhs.smartFilters == rhs.smartFilters && lhs.smartFiltersCreated == rhs.smartFiltersCreated
+            && lhs.gifAnimation == rhs.gifAnimation && lhs.smartFilters == rhs.smartFilters && lhs.smartFiltersCreated == rhs.smartFiltersCreated && lhs.movie == rhs.movie
     }
     let id: UUID
     var asset: ImportedImage?
@@ -20,6 +21,7 @@ struct ImageLayer: Identifiable, Equatable {
     var maskSourceID: UUID?
     var mask: LayerMask?
     /// Masks scoped to frames in an imported GIF. The frames remain part of this one layer.
+    var movie: MovieLink?
     var gifAnimation: GIFAnimation? = nil
     var smartFilters: [SmartFilter] = []
     var smartFiltersCreated = false
@@ -46,7 +48,8 @@ struct ImageLayer: Identifiable, Equatable {
         self.name = name
     }
 
-    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil, smartFilters: [SmartFilter] = [], smartFiltersCreated: Bool = false) {
+    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil, movie: MovieLink? = nil, smartFilters: [SmartFilter] = [], smartFiltersCreated: Bool = false) {
+        self.movie = movie
         self.id = id
         self.asset = asset
         self.name = name
@@ -148,7 +151,8 @@ final class EditorSession {
     }
     var gifTimelineFrames: [GIFTimelineFrame] {
         guard let animation = activeLayer?.gifAnimation else { return [] }
-        return animation.frames.map { frame in
+        // The timeline applies timing overrides for playback and needs the source delays for Original.
+        return animation.sourceFrames.map { frame in
             GIFTimelineFrame(index: frame.index, thumbnail: animation.framePixels[frame.index]?.thumbnail ?? frame.thumbnail,
                              duration: frame.duration)
         }
@@ -179,16 +183,47 @@ final class EditorSession {
     @ObservationIgnored private var gifFrameSelectionRequestID: UUID?
 
     /// Frame navigation stays in runtime state; pixel edits are immutable assets stored on the animation.
-    func displayedAsset(for layer: ImageLayer) -> ImportedImage? {
+    /// A shape color being chosen is drawn in place of the committed pixels and is not part of the saved document.
+    func displayedAsset(for layer: ImageLayer, onCanvas: Bool = false) -> ImportedImage? {
+        if onCanvas, let preview = moviePreview, preview.id == layer.id { return preview.frame }
+        let saved = savedAsset(for: layer)
+        if let preview = shapeColorPreview, preview.layerID == layer.id, let saved {
+            return ImportedImage(image: preview.image, thumbnail: saved.thumbnail, name: saved.name)
+        }
+        return saved
+    }
+
+    /// The asset a save writes: the committed layer, or a GIF frame, never a shape-color preview.
+    func savedAsset(for layer: ImageLayer) -> ImportedImage? {
         guard let timeline = gifTimeline(for: layer) else { return layer.asset }
         return layer.gifAnimation?.framePixels[timeline.selectedFrameIndex] ?? timeline.displayedAsset ?? layer.asset
     }
 
-    func displayedLayer(for layer: ImageLayer) -> ImageLayer {
+    func displayedLayer(for layer: ImageLayer, onCanvas: Bool = false) -> ImageLayer {
         var displayed = layer
-        if let asset = displayedAsset(for: layer) { displayed.asset = smartFilteredAsset(for: layer, source: asset) }
+        if let asset = displayedAsset(for: layer, onCanvas: onCanvas) { displayed.asset = smartFilteredAsset(for: layer, source: asset) }
         displayed.smartFilters = []
         return displayed
+    }
+
+    /// What Hue/Saturation, Levels or a filter is previewing on the layer, if anything.
+    func colorPreviewImage(for id: UUID) -> CGImage? {
+        filterEdit?.previewImage(for: id) ?? levels?.previewImage(for: id) ?? hueSaturation?.previewImage(for: id)
+    }
+
+    /// The layer its effects are made from while Hue/Saturation, Levels or a filter previews on it: the preview's
+    /// pixels, drawn at `transform` (grown, for a filter that reaches past the layer's edge). A preview made on a
+    /// smaller copy has its effects scaled down with it, so a stroke keeps its width. Nil when nothing previews.
+    func colorPreviewLayer(for layer: ImageLayer, transform: LayerTransform) -> ImageLayer? {
+        guard let image = colorPreviewImage(for: layer.id), let asset = layer.asset,
+              layer.transform.size.width > 0, transform.size.width > 0 else { return nil }
+        var previewing = layer
+        previewing.asset = ImportedImage(image: image, thumbnail: asset.thumbnail, name: asset.name)
+        // The layer's pixels per point, and the preview's: their ratio is how much smaller the preview was made.
+        let full = CGFloat(asset.image.width) / layer.transform.size.width
+        let shown = CGFloat(image.width) / transform.size.width
+        if let effects = layer.effects, abs(shown / full - 1) > 0.001 { previewing.effects = effects.scaled(by: shown / full) }
+        return previewing
     }
 
     func selectedGIFFrameIndex(for layerID: UUID) -> Int? {
@@ -246,6 +281,22 @@ final class EditorSession {
     var effectSelection: LayerEffectSelection?
     @ObservationIgnored var effectsPreviews = EffectsPreviewCache()
     var projectURL: URL?
+    /// The image file the document began as, opened or dropped into an empty window: until the document is saved as a
+    /// project, Export offers that file's name, folder and format, so editing a PNG and writing it back is quick.
+    @ObservationIgnored var sourceImageURL: URL?
+    /// Where the Layers panel is in its window (top-left origin): a layer dragged in the list stays in the list until
+    /// the pointer leaves the panel.
+    @ObservationIgnored var layersPanelFrame: CGRect = .zero
+    /// Where the panel's blend and opacity controls are, likewise: a row dragged up over them stays the list's, and
+    /// above them it leaves the list.
+    @ObservationIgnored var layerControlsFrame: CGRect = .zero
+    /// A layer drag is under way that may leave the list for the system's drag (above the panel's controls, or out of
+    /// the panel): set as the row is picked up, so the controls are ready to take it back for the list if it returns
+    /// over them (`LayerDropForwarder`), and cleared as it ends.
+    var layerDragIsOutside = false
+    /// The list, and the dragged row as it draws it, for `LayerDropForwarder`.
+    @ObservationIgnored weak var layerList: NSTableView?
+    @ObservationIgnored var layerDragImage: NSImage?
     /// Blocks overlapping edits immediately. Not observed by the UI: controls only dim via
     /// `showsBusy`, after an operation has run long enough to be worth showing, so quick
     /// edits (invert, fills, stroke commits) never flash the interface.
@@ -326,7 +377,7 @@ final class EditorSession {
     @ObservationIgnored var snapGuides: (xs: [CGFloat], ys: [CGFloat]) = ([], [])
     /// Pixel gaps the Move tool shows while a layer is dragged, or with Command held over another layer.
     @ObservationIgnored var distanceLines: [DistanceLine] = []
-    /// A Move tool resize in progress: the layer's size, and where the pointer has the handle, in document pixels.
+    /// A Move tool resize or rotation in progress: the layer's size or angle, and where the pointer is, in document pixels.
     @ObservationIgnored var resizeSize: (text: String, corner: CGPoint)?
     /// Crop, resize and selection moves follow View › Snap (⇧⌘;) too: they had a Snap item of their own, which left
     /// the View menu with two called Snap.
@@ -342,6 +393,9 @@ final class EditorSession {
     @ObservationIgnored var brushPointer: CGPoint?
     /// The pen's latest pressure in this stroke; 1 for a mouse. Events that carry none (the release) keep it.
     @ObservationIgnored var brushPressure: CGFloat = 1
+    /// Every point the stroke in progress has been given, with its pressure, so it can be painted again from the start
+    /// (see `restartBrush`).
+    @ObservationIgnored var brushInput: [(point: CGPoint, pressure: CGFloat)] = []
     @ObservationIgnored var maskDistortPreviewCache: MaskDistortPreviewCache?
     /// The last rounded rectangle drawn for a transform in progress, by layer, with the size it was drawn at.
     @ObservationIgnored var shapeTransformPreviewCache: [UUID: (size: CGSize, image: CGImage)] = [:]
@@ -368,6 +422,16 @@ final class EditorSession {
     var blurMode: BlurToolMode = .liquify
     /// The Brush's two modes: Paint lays down the foreground color, Erase clears pixels away (B and E).
     var brushMode: BrushToolMode = .paint
+    /// The Brush's tip, for painting and erasing alike. Each keeps its own size: a broad airbrush and a fine pen
+    /// aren't the same brush resized.
+    var brushKind = BrushKind.airbrush {
+        didSet {
+            guard brushKind != oldValue else { return }
+            brushKindSizes[oldValue] = brushSettings.diameter
+            if let size = brushKindSizes[brushKind] { brushSettings.diameter = size }
+        }
+    }
+    @ObservationIgnored var brushKindSizes: [BrushKind: CGFloat] = [.pen: 6, .pencil: 4]
     /// The tool rail's icon, which follows the mode a tool is in.
     func symbol(for tool: NavigationTool) -> String {
         tool == .brush && brushMode == .erase ? "eraser" : tool.symbol
@@ -411,6 +475,16 @@ final class EditorSession {
     /// A Line shape's dash pattern and the finish on its ends (and on each dash).
     var shapeLineStyle = ShapeLineStyle.solid
     var shapeLineCap = ShapeLineCap.square
+    /// The next rectangle or ellipse's inside stroke. 0 draws none, which is how every shape started.
+    var shapeStrokeWidth: Double = 0
+    var shapeStrokeColor = PaletteColor.black
+    /// A fill picked in the Shape bar, and the foreground color when it was: the next shape uses it until the
+    /// foreground changes. Otherwise the next shape is the foreground color.
+    var shapeFillChoice: (fill: PaletteColor, foreground: PaletteColor)?
+    /// The layer whose stroke or radius a drag is changing, so the drag is one undo step.
+    var shapeStyleEditLayerID: UUID?
+    /// The preview drawn while a shape's fill or stroke color is being chosen. Not part of the document or its history.
+    var shapeColorPreview: (layerID: UUID, image: CGImage)?
     /// The shape being dragged out with the Shape tool, before it becomes a layer.
     var shapeDraft: ShapeDraft?
     var selectionModeChoice = SelectionMode.replace
@@ -498,6 +572,11 @@ final class EditorSession {
             ToolDefaults.set(gridAppearance.style.rawValue, "gridStyle")
             ToolDefaults.set(gridAppearance.opacity, "gridOpacity")
         }
+    }
+    /// The floating Grid panel previews without writing to the saved tool preferences.
+    var gridPreview: (grid: LayoutGrid, appearance: GridAppearance)?
+    var visibleGrid: (grid: LayoutGrid, appearance: GridAppearance)? {
+        gridPreview ?? (showsGrid ? (layoutGrid, gridAppearance) : nil)
     }
     /// User guides, as View › Show › Guides (⌘;) and ⌘H leave them. Hidden guides do not snap. Turning them on, or making
     /// a guide, also brings them back from ⌘H.
@@ -602,6 +681,7 @@ final class EditorSession {
         if id != activeLayerID { commitTransform(); resolveGradient() }
         activeLayerID = id
         revealActiveLayer()
+        if tool == .shape { adoptShapeKindFromSelection() }
     }
     func selectTool(_ value: NavigationTool) {
         if tool != value { cancelQuickSelection() }
@@ -618,6 +698,7 @@ final class EditorSession {
             brushSettings = settings
         }
         tool = value
+        if value == .shape { adoptShapeKindFromSelection() }
         if value.isBrushTool { _ = MetalBrushCoverage.shared }
         if value == .crop, cropRect == nil, let document {
             cropRatioChoice = "Free"
@@ -782,6 +863,14 @@ final class EditorSession {
         if let group = edit.group { return group.originals[layer.id].map { $0.following(from: group.box, to: edit.draft) } }
         return edit.layerID == layer.id ? edit.draft : nil
     }
+    /// Option-arrow with the Move tool: a copy of the selected layers, moved by the arrow's step, as an Option-drag
+    /// makes, in one undo step.
+    func duplicateAndNudgeLayer(dx: CGFloat, dy: CGFloat) {
+        beginDuplicateTransform()
+        guard transformDuplicate != nil else { return }
+        nudgeLayer(dx: dx, dy: dy)
+        commitTransform()
+    }
     func nudgeLayer(dx: CGFloat, dy: CGFloat) {
         let alreadyEditing = transformEdit != nil
         if !alreadyEditing { beginTransform(persistent: false) }
@@ -885,6 +974,8 @@ final class EditorSession {
     var canRedo: Bool { canUseHistory && history.canRedo }
 
     func undo() {
+        // A shape color that was only being previewed is not an edit, so it gets out of the way first.
+        cancelShapeColorPreview()
         // Like Photoshop, the first Undo discards a pending gradient.
         if gradientEdit != nil { cancelGradient(); return }
         finishOpacityEdit()
@@ -896,6 +987,7 @@ final class EditorSession {
 
     func redo() {
         finishOpacityEdit()
+        cancelShapeColorPreview()
         guard canRedo, let snapshot = history.redo() else { return }
         invalidateAdjustmentEditors()
         restore(snapshot)
@@ -948,18 +1040,12 @@ final class EditorSession {
         return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && document != nil && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
     }
 
-    func addBlankLayer() {
-        guard canEditLayers, let document else { return }
-        let names = Set(document.layers.map(\.name))
-        var number = 1
-        while names.contains("Layer \(number)") { number += 1 }
-        var layer = ImageLayer(name: "Layer \(number)", blankSize: document.size)
-        layer.parentID = activeLayer?.isGroup == true ? activeLayerID : activeLayer?.parentID
-        if let parent = layer.parentID { collapsedGroupIDs.remove(parent) }
-        var insertion = document.layers.firstIndex { $0.id == activeLayerID }.map { $0 + 1 } ?? document.layers.count
-        // With a folder selected the layer goes to the top of the folder: just above its last (topmost) contents.
+    /// Where a new layer goes in `layers`: just above the active layer, or with a folder selected, at the top of the
+    /// folder — just above its last (topmost) contents. With nothing active, on top.
+    func newLayerIndex(in layers: [ImageLayer]) -> Int {
+        var insertion = layers.firstIndex { $0.id == activeLayerID }.map { $0 + 1 } ?? layers.count
         if activeLayer?.isGroup == true, let folder = activeLayerID {
-            let parents = Dictionary(uniqueKeysWithValues: document.layers.map { ($0.id, $0.parentID) })
+            let parents = Dictionary(uniqueKeysWithValues: layers.map { ($0.id, $0.parentID) })
             func isInside(_ id: UUID) -> Bool {
                 var parent = parents[id] ?? nil
                 var steps = 0
@@ -970,11 +1056,27 @@ final class EditorSession {
                 }
                 return false
             }
-            if let topmost = document.layers.lastIndex(where: { isInside($0.id) }) { insertion = max(insertion, topmost + 1) }
+            if let topmost = layers.lastIndex(where: { isInside($0.id) }) { insertion = max(insertion, topmost + 1) }
         }
+        return insertion
+    }
+
+    func addBlankLayer() {
+        guard canEditLayers, let document else { return }
+        let names = Set(document.layers.map(\.name))
+        var number = 1
+        while names.contains("Layer \(number)") { number += 1 }
+        var layer = ImageLayer(name: "Layer \(number)", blankSize: document.size)
+        layer.parentID = activeLayer?.isGroup == true ? activeLayerID : activeLayer?.parentID
+        if let parent = layer.parentID { collapsedGroupIDs.remove(parent) }
+        let insertion = newLayerIndex(in: document.layers)
+        var layers = document.layers
+        layers.insert(layer, at: insertion)
+        // Added in the middle of a clipping group, it joins the group.
+        Self.adoptClipping(layer.id, in: &layers)
         beginEdit("New Blank Layer")
         defer { endEdit() }
-        self.document?.layers.insert(layer, at: insertion)
+        self.document?.layers = layers
         activeLayerID = layer.id
     }
 
@@ -1009,10 +1111,25 @@ final class EditorSession {
 
     func toggleLayerVisibility(_ id: UUID) {
         guard canEditLayers, let index = document?.layers.firstIndex(where: { $0.id == id }) else { return }
+        if let stack = hiddenClippingStack(of: id) {
+            beginEdit("Show Layers")
+            defer { endEdit() }
+            for layer in stack { setVisibilityInSwipe(layer, visible: true) }
+            return
+        }
         beginEdit(document?.layers[index].isVisible == true ? "Hide Layer" : "Show Layer")
         visibilityIsolation = nil
         defer { endEdit() }
         document?.layers[index].isVisible.toggle()
+    }
+
+    /// A clipped layer whose base is hidden doesn't show, whatever its own eye says; its eye shows the whole stack
+    /// again, as in Photoshop: the base and every layer clipped to it. Nil when `id` isn't such a layer.
+    func hiddenClippingStack(of id: UUID) -> [UUID]? {
+        guard let layers = document?.layers, let layer = layers.first(where: { $0.id == id }),
+              let base = layer.maskSourceID, let baseLayer = layers.first(where: { $0.id == base }),
+              baseLayer.parentID == layer.parentID, !baseLayer.isVisible else { return nil }
+        return [base] + layers.filter { $0.maskSourceID == base && $0.parentID == baseLayer.parentID }.map(\.id)
     }
 
     /// Hide Layer / Show Layer, from the menus: the selected layers all hidden, or with the active one hidden, all
@@ -1040,6 +1157,11 @@ final class EditorSession {
     /// same state, all as one undo step (`beginEdit` at the press, `endEdit` when the button comes up).
     func beginVisibilitySwipe(_ id: UUID) -> Bool? {
         guard canEditLayers, let layer = document?.layers.first(where: { $0.id == id }) else { return nil }
+        if let stack = hiddenClippingStack(of: id) {
+            beginEdit("Show Layers")
+            for layer in stack { setVisibilityInSwipe(layer, visible: true) }
+            return true
+        }
         let visible = !layer.isVisible
         beginEdit(visible ? "Show Layer" : "Hide Layer")
         visibilityIsolation = nil
@@ -1080,6 +1202,9 @@ final class EditorSession {
         document?.layers.swapAt(a, b)
         endEdit()
     }
+    var moviePlayback: (id: UUID, player: AVPlayer)?
+    var moviePreview: (id: UUID, frame: ImportedImage)?
+
     private struct ImportRequest {
         let files: [(url: URL, scoped: Bool)]
         let point: CGPoint?
@@ -1132,11 +1257,14 @@ final class EditorSession {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             // A CMYK file making a new document: its profile is kept and chosen, for proofing and for CMYK export when
             // it's asked for.
+            let type = UTType(filenameExtension: url.pathExtension)
+            let isMovie = type?.conforms(to: .quickTimeMovie) == true || type?.conforms(to: .mpeg4Movie) == true
             let startsDocument = document == nil
             var psdProfile: CMYKProfile?
             defer {
-                if startsDocument, document != nil, let profile = psdProfile ?? CMYK.profile(ofImageAt: url) {
-                    proofProfile = CMYK.adopt(profile)
+                if startsDocument, document != nil {
+                    if projectURL == nil { sourceImageURL = url }
+                    if !isMovie, let profile = psdProfile ?? CMYK.profile(ofImageAt: url) { proofProfile = CMYK.adopt(profile) }
                 }
             }
             do {
@@ -1145,7 +1273,10 @@ final class EditorSession {
                     total + (layer.asset.map { $0.image.width * $0.image.height } ?? 0)
                         + (layer.gifAnimation?.framePixels.values.reduce(0) { $0 + $1.image.width * $1.image.height } ?? 0)
                 } ?? 0
-                if RawImporter.matches(url) {
+                if isMovie {
+                    let (movie, frame) = try await MovieFramePicker.open(url, remainingPixels: DocumentLimits.documentPixelBudget - usedPixels)
+                    insert(frame, centeredAt: point, movie: movie)
+                } else if RawImporter.matches(url) {
                     guard let size = RawImporter.pixelSize(url) else { throw ImageImportError.unreadable }
                     guard size.width <= DocumentLimits.maxSide, size.height <= DocumentLimits.maxSide,
                           size.width * size.height <= DocumentLimits.documentPixelBudget - usedPixels else { throw ImageImportError.tooLarge }
@@ -1230,7 +1361,7 @@ final class EditorSession {
         }
     }
 
-    func insert(_ asset: ImportedImage, centeredAt point: CGPoint? = nil, gifAnimation: GIFAnimation? = nil) {
+    func insert(_ asset: ImportedImage, centeredAt point: CGPoint? = nil, gifAnimation: GIFAnimation? = nil, movie: MovieLink? = nil) {
         beginEdit("Import")
         defer { endEdit() }
         if document == nil {
@@ -1243,6 +1374,7 @@ final class EditorSession {
             x: floor(center.x - CGFloat(asset.image.width) / 2),
             y: floor(center.y - CGFloat(asset.image.height) / 2)))
         layer.gifAnimation = gifAnimation
+        layer.movie = movie
         layer.parentID = activeLayer?.isGroup == true ? activeLayerID : activeLayer?.parentID
         if let parent = layer.parentID { collapsedGroupIDs.remove(parent) }
         self.document?.layers.append(layer)

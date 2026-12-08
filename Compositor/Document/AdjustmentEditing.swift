@@ -92,7 +92,7 @@ extension EditorSession {
         showsCameraRawTab = true
         guard canEditLayers, !isMaskSelected, selectedLayerIDs.count == 1, let layer = activeLayer,
               layer.asset != nil, !layer.isGroup, layer.adjustment == nil,
-              layer.text == nil, layer.shape == nil, layer.gifAnimation == nil else { return }
+              layer.text == nil, layer.shape == nil, layer.gifAnimation == nil, layer.movie == nil else { return }
         openCameraRaw(for: layer)
     }
 

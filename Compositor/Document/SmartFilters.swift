@@ -44,7 +44,7 @@ extension EditorSession {
     var canCreateSmartFilter: Bool {
         guard canEditLayers, !isMaskSelected, selectedLayerIDs.count == 1, let layer = activeLayer else { return false }
         return !layer.hasSmartFilters && !layer.isGroup && layer.adjustment == nil
-            && layer.shape == nil && layer.text == nil && layer.gifAnimation == nil
+            && layer.shape == nil && layer.text == nil && layer.gifAnimation == nil && layer.movie == nil
     }
 
     func createSmartFilter() {
@@ -60,7 +60,7 @@ extension EditorSession {
         guard (canEditLayers || (dockedAdjustmentTitle != nil && canNavigateLayers)), !isMaskSelected, selectedLayerIDs.count == 1,
               let layer = activeLayer else { return false }
         return SmartFilter.supportedKinds.contains(kind) && layer.asset != nil && !layer.isGroup
-            && layer.adjustment == nil && layer.shape == nil && layer.text == nil && layer.gifAnimation == nil
+            && layer.adjustment == nil && layer.shape == nil && layer.text == nil && layer.gifAnimation == nil && layer.movie == nil
             && layer.smartFilters.count < SmartFilter.maximumCount
     }
 

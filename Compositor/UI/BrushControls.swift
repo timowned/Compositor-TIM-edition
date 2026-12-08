@@ -8,34 +8,41 @@ struct BrushControls: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 12) {
                     if session.tool == .brush {
-                        Picker("Mode", selection: $session.brushMode) {
-                            ForEach(BrushToolMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        CompositorSegmentedPicker("Mode", selection: $session.brushMode,
+                                                 options: BrushToolMode.allCases) {
+                            Text($0.rawValue)
+                        }.fixedSize()
                         .help("Paint with the foreground color (B), or erase pixels away (E)")
+                        // After Paint and Erase, which Tab switches: the tip serves both.
+                        Picker("Brush", selection: $session.brushKind) {
+                            ForEach(BrushKind.allCases, id: \.self) { kind in
+                                Label(kind.rawValue, systemImage: kind.symbol).tag(kind)
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.menu).fixedSize()
+                        .help("The Airbrush is soft, with Hardness to firm it up. The Pen lays smooth ink that tapers; the Pencil lays graphite that builds up on the paper’s grain")
                     }
                     if session.tool == .blur {
-                        Picker("Mode", selection: $session.blurMode) {
-                            ForEach(BlurToolMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        CompositorSegmentedPicker("Mode", selection: $session.blurMode,
+                                                 options: BlurToolMode.allCases) {
+                            Text($0.rawValue)
+                        }.fixedSize()
                         .help("Liquify pushes pixels · Blur softens · Smudge drags color along")
                     }
                     if session.tool == .spotHealing {
-                        Picker("Type", selection: $session.spotHealingMode) {
-                            ForEach(SpotHealingMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        CompositorSegmentedPicker("Type", selection: $session.spotHealingMode,
+                                                 options: SpotHealingMode.allCases) {
+                            Text($0.rawValue)
+                        }.fixedSize()
                         .accessibilityIdentifier("spotHealingType")
                     }
                     if session.tool == .cloneStamp {
                         Toggle("Aligned", isOn: $session.cloneSettings.aligned)
                             .help("Keep the source moving with the brush between strokes; off starts every stroke at the source point")
-                        Picker("Sample", selection: $session.cloneSettings.sampleAllLayers) {
-                            Text("This Layer").tag(false)
-                            Text("All Layers").tag(true)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        CompositorSegmentedPicker("Sample", selection: $session.cloneSettings.sampleAllLayers,
+                                                 options: [false, true]) {
+                            $0 ? Text("All Layers") : Text("This Layer")
+                        }.fixedSize()
                         .help("Copy from the active layer only, or from every visible layer as shown")
                     }
                     HStack(spacing: 6) {
@@ -52,24 +59,31 @@ struct BrushControls: View {
                     }
                     // A pen's pressure, as Photoshop's buttons beside Size and Opacity: only once a tablet pen has
                     // been used since the app opened.
-                    if session.tool == .brush, PenInput.shared.seen {
+                    if session.tool == .brush, session.brushKind == .airbrush, PenInput.shared.seen {
                         Toggle(isOn: $session.brushSettings.pressureSize) { Image(systemName: "pencil.tip.crop.circle") }
                             .toggleStyle(PenPressureToggleStyle())
                             .help("Pen pressure sets the size: a light touch paints a thinner line")
                             .accessibilityLabel("Pressure for size")
                     }
-                    Text("Hardness").scrubbable(sensitivity: 0.01, value: $session.brushSettings.hardness, range: 0...1)
-                    Slider(value: $session.brushSettings.hardness, in: 0...1).frame(width: 100)
-                    TextField("Hardness", value: Binding<Double>(get: { Double(session.brushSettings.hardness * 100) },
-                                                                 set: { session.brushSettings.hardness = $0.isFinite ? CGFloat(min(1, max(0, $0 / 100))) : 1 }),
-                              format: .number.precision(.fractionLength(0)))
-                    .frame(width: 42).textFieldStyle(.roundedBorder)
-                    .arrowSteps(value: { Double(session.brushSettings.hardness * 100) },
-                                change: { session.brushSettings.hardness = CGFloat(min(1, max(0, $0 / 100))) })
-                    .unitSuffix("%")
+                    // A pencil is always hard, so Hardness has nothing to do with Anti-alias off. The Pen and Pencil
+                    // have edges of their own.
+                    if session.tool != .brush || session.brushKind == .airbrush {
+                        Group {
+                            Text("Hardness").scrubbable(sensitivity: 0.01, value: $session.brushSettings.hardness, range: 0...1)
+                            AppSlider(value: $session.brushSettings.hardness, in: 0...1).frame(width: 100)
+                            TextField("Hardness", value: Binding<Double>(get: { Double(session.brushSettings.hardness * 100) },
+                                                                         set: { session.brushSettings.hardness = $0.isFinite ? CGFloat(min(1, max(0, $0 / 100))) : 1 }),
+                                      format: .number.precision(.fractionLength(0)))
+                            .frame(width: 42).textFieldStyle(.roundedBorder)
+                            .arrowSteps(value: { Double(session.brushSettings.hardness * 100) },
+                                        change: { session.brushSettings.hardness = CGFloat(min(1, max(0, $0 / 100))) })
+                            .unitSuffix("%")
+                        }
+                        .disabled(session.tool == .brush && !session.brushSettings.antialiased)
+                    }
                     Text(session.tool == .blur ? "Strength" : "Opacity")
                         .scrubbable(sensitivity: 0.01, value: $session.brushSettings.opacity, range: 0.01...1)
-                    Slider(value: $session.brushSettings.opacity, in: 0.01...1).frame(width: 100)
+                    AppSlider(value: $session.brushSettings.opacity, in: 0.01...1).frame(width: 100)
                     TextField("Opacity", value: Binding<Double>(get: { Double(session.brushSettings.opacity * 100) },
                                                                 set: { session.brushSettings.opacity = $0.isFinite ? CGFloat(min(100, max(1, $0)) / 100) : 1 }),
                               format: .number.precision(.fractionLength(0)))
@@ -78,7 +92,7 @@ struct BrushControls: View {
                                 change: { session.brushSettings.opacity = CGFloat(min(100, max(1, $0)) / 100) })
                     .help("Press 1–9 for 10–90%, 0 for 100%")
                     .unitSuffix("%")
-                    if session.tool == .brush, PenInput.shared.seen {
+                    if session.tool == .brush, session.brushKind == .airbrush, PenInput.shared.seen {
                         Toggle(isOn: $session.brushSettings.pressureOpacity) { Image(systemName: "pencil.tip.crop.circle") }
                             .toggleStyle(PenPressureToggleStyle())
                             .help("Pen pressure sets the opacity: a light touch paints fainter, up to the brush’s Opacity")
@@ -88,7 +102,7 @@ struct BrushControls: View {
                     if session.tool == .blur, session.blurMode == .blur {
                         Text("Radius").scrubbable(sensitivity: 0.1, value: $session.brushSettings.blurRadius, range: 0.5...50)
                         // The slider covers everyday radii; typing or scrubbing reaches up to 50.
-                        Slider(value: Binding(get: { min(20, session.brushSettings.blurRadius) },
+                        AppSlider(value: Binding(get: { min(20, session.brushSettings.blurRadius) },
                                               set: { session.brushSettings.blurRadius = $0 }), in: 0.5...20).frame(width: 100)
                         TextField("Radius", value: Binding<Double>(get: { Double(session.brushSettings.blurRadius) },
                                                                    set: { session.brushSettings.blurRadius = $0.isFinite ? CGFloat(min(50, max(0.5, $0))) : 5 }),
@@ -102,7 +116,7 @@ struct BrushControls: View {
                     if session.tool == .brush {
                         Text("Smoothing")
                             .scrubbable(sensitivity: 1, value: $session.brushSettings.smoothing, range: 0...100)
-                        Slider(value: $session.brushSettings.smoothing, in: 0...100).frame(width: 100)
+                        AppSlider(value: $session.brushSettings.smoothing, in: 0...100).frame(width: 100)
                         TextField("Smoothing", value: Binding<Double>(get: { Double(session.brushSettings.smoothing) },
                                                                       set: { session.brushSettings.smoothing = $0.isFinite ? CGFloat(min(100, max(0, $0))) : 0 }),
                                   format: .number.precision(.fractionLength(0)))
@@ -111,23 +125,15 @@ struct BrushControls: View {
                                     change: { session.brushSettings.smoothing = CGFloat(min(100, max(0, $0))) })
                         .help("The brush trails the pointer on a string this long, so a shaky hand still draws a smooth line")
                     }
+                    if session.tool == .brush, session.brushKind == .airbrush {
+                        Toggle("Anti-alias", isOn: $session.brushSettings.antialiased)
+                            .help("Smooth edges; turn off for hard pixel edges, like a pencil")
+                    }
                     if session.isMaskSelected {
                         Picker("Paint", selection: $session.maskPaintWhite) {
                             Text("Black · Hide").tag(false)
                             Text("White · Reveal").tag(true)
                         }.frame(width: 180)
-                    } else if session.tool != .cloneStamp, session.tool != .blur {
-                        // Same foreground color and Color Picker as the tool-rail swatch.
-                        HStack(spacing: 6) {
-                            Text("Color")
-                            Button { session.openColorPicker(background: false) } label: {
-                                ColorSwatch(color: session.foregroundColor.swiftUI)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!session.canEditPalette)
-                            .help("Foreground color")
-                            .accessibilityLabel("Foreground color")
-                        }
                     }
                     Spacer(minLength: 0)
                     if session.tool == .cloneStamp, session.cloneSource == nil {
@@ -145,6 +151,7 @@ struct BrushControls: View {
 
 /// A pressure button: square, the height of the field beside it, which it sits close to.
 private struct PenPressureToggleStyle: ToggleStyle {
+
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)

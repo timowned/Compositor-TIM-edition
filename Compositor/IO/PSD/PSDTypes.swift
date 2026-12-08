@@ -8,8 +8,8 @@ nonisolated enum PSDError: LocalizedError, Equatable {
         switch self {
         case .truncated: "The Photoshop file could not be read. It may be damaged or incomplete."
         case .unsupportedVersion: "This Photoshop file uses a format version Compositor can’t read."
-        case .unsupportedColorMode: "Only 8-bit RGB and CMYK Photoshop files can be imported."
-        case .unsupportedDepth: "Only 8-bit RGB and CMYK Photoshop files can be imported."
+        case .unsupportedColorMode: "Only RGB and CMYK Photoshop files can be imported."
+        case .unsupportedDepth: "Only 8-bit and 16-bit Photoshop files can be imported."
         case .unsupportedCompression: "This Photoshop file uses a layer compression method that isn’t supported."
         }
     }
@@ -63,6 +63,9 @@ nonisolated struct PSDRecord: @unchecked Sendable {
     var text: PSDText.Source?
     /// An artboard folder's rectangle on the canvas.
     var artboard: CGRect?
+    /// The layer's effects as Compositor's, and what of them couldn't come across.
+    var effects: LayerEffects?
+    var effectNotes: [String] = []
 }
 
 extension PSDDocument {

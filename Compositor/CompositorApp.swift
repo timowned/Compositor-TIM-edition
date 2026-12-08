@@ -109,16 +109,13 @@ struct CompositorApp: App {
                         .configuredKeyboardShortcut("s", modifiers: [.command, .shift])
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)
                     Divider()
-                    // Export As on JPEG.
-                    Button("Export JPEG…") { Task { await applicationDelegate.projects.exportAs(start: .jpeg) } }
-                        .configuredKeyboardShortcut("s", modifiers: [.command, .option, .shift])
-                        .disabled(session.document == nil || !applicationDelegate.projects.canStart)
                     Button("Export PNG…") { Task { await applicationDelegate.projects.exportPNG() } }
                         .configuredKeyboardShortcut("e", modifiers: [.command, .shift])
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)
-                    // Still images or GIF timelines, sized and previewed; ⌥⇧⌘W, as Photoshop's Export As.
+                    // Still images or GIF timelines, sized and previewed; ⌥⇧⌘S, Photoshop's long-standing Save for Web, beside
+                    // Save and Save As. Its newer Export As key, ⌥⇧⌘W, works too (see the app delegate).
                     Button("Export As…") { Task { await applicationDelegate.projects.exportAs() } }
-                        .configuredKeyboardShortcut("w", modifiers: [.command, .option, .shift])
+                        .configuredKeyboardShortcut("s", modifiers: [.command, .option, .shift])
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)
                     Divider()
                     Button("Copy PNG") { Task { await session.copyCanvas(.png) } }
@@ -127,6 +124,10 @@ struct CompositorApp: App {
                         .disabled(!session.canCopyCanvas || applicationDelegate.workspace.isManaging)
                     Divider()
                     Button("Close Project") {
+                        if let window = NSApp.keyWindow, window.identifier == SettingsWindowMarker.identifier {
+                            window.close()
+                            return
+                        }
                         if let window = applicationDelegate.projects.window {
                             Task { await applicationDelegate.projects.close(window) }
                         }
@@ -136,6 +137,7 @@ struct CompositorApp: App {
                 Group {
                     CommandGroup(after: .appInfo) {
                         Button("Check for Updates…") { applicationDelegate.updater.checkForUpdates() }
+                            .disabled(Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") == nil)
                     }
                     CommandGroup(after: .toolbar) {
                         Button("Search Commands…") {
@@ -212,7 +214,7 @@ struct CompositorApp: App {
                                 Toggle("Distances", isOn: Binding(get: { session.showsDistances }, set: { session.showsDistances = $0 }))
                                     .disabled(session.document == nil)
                             }
-                            Button("Grid Settings…") { Task { await applicationDelegate.projects.gridSettings() } }
+                            Button("Grid Settings…") { applicationDelegate.projects.gridSettings() }
                                 .disabled(session.document == nil)
                             Toggle("Rulers", isOn: Binding(get: { session.showsRulers }, set: { session.showsRulers = $0 }))
                                 .configuredKeyboardShortcut("r").disabled(session.document == nil)
@@ -241,6 +243,7 @@ struct CompositorApp: App {
                     // place in the app menu without the shortcut.
                     CommandGroup(replacing: .appVisibility) {
                         Button("Hide Compositor") { NSApp.hide(nil) }
+                            .assignableShortcut("Hide Compositor")
                         Button("Hide Others") { NSApp.hideOtherApplications(nil) }
                             .configuredKeyboardShortcut("h", modifiers: [.command, .option])
                         Button("Show All") { NSApp.unhideAllApplications(nil) }
@@ -280,7 +283,6 @@ struct CompositorApp: App {
                 }
                 CommandGroup(after: .pasteboard) {
                     Divider()
-                    Button("Keyboard Shortcuts…") { ShortcutSettings.shared.show() }
                     // Photoshop's fill shortcuts; in a text field they keep their text meaning.
                     Button("Fill with Foreground Color") {
                         if NSApp.isEditingText {
@@ -470,6 +472,9 @@ struct CompositorApp: App {
                         .disabled(!session.canEditLayers || session.activeLayer == nil)
                 }
             }
+        Settings {
+            CompositorSettingsView(updater: applicationDelegate.updater).roundedControls()
+        }
     }
 
     /// View › CMYK › Profile › Load Profile: a CMYK ICC profile picked from anywhere, kept and chosen.

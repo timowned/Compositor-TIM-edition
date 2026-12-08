@@ -3,17 +3,17 @@
   <channel>
     <title>Compositor</title>
     <item>
-      <title>Version 1.6.4</title>
-      <pubDate>Thu, 05 Nov 2026 01:16:20 +0000</pubDate>
-      <sparkle:version>63</sparkle:version>
-      <sparkle:shortVersionString>1.6.4</sparkle:shortVersionString>
+      <title>Version 1.9.2</title>
+      <pubDate>Sun, 06 Dec 2026 23:46:39 +0000</pubDate>
+      <sparkle:version>88</sparkle:version>
+      <sparkle:shortVersionString>1.9.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Compositor/releases/tag/v1.6.4</link>
-      <changes><![CDATA[Cleaner, more modern color swatches throughout the app
-UI polish across tool bars, selection tools, layer effects and dialogs
-Feather now adds up each time you press it
-Fixed a selection expansion and contraction bug]]></changes>
-      <enclosure url="https://github.com/robbietilton/Compositor/releases/download/v1.6.4/Compositor.dmg" sparkle:edSignature="G6UcAvBBSI9gMp2l3dZ1w58acK+IZtY2tgUGfV56DWfxPR6R1plLfNVTvquDZcAxVMZ4i/+6OwNN8fU03XjFCg==" length="8830663" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Compositor/releases/tag/v1.9.2</link>
+      <changes><![CDATA[Smoother, faster Liquify and Smudge
+Fixed filter and adjustment previews on layers with effects
+Layer effect changes undo in one step
+Save prompt matches the tab's name]]></changes>
+      <enclosure url="https://github.com/robbietilton/Compositor/releases/download/v1.9.2/Compositor.dmg" sparkle:edSignature="ex97j8g2VWjiYA5PggB+xLe/oc95uG/EaW4+EvVYmc61+g/zz5844D3GOEA/HJ3dMeEUsf18i34G5yo+rd+oDQ==" length="9380290" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

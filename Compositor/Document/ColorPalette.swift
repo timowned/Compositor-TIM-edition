@@ -38,6 +38,8 @@ extension EditorSession {
             // Type paints in the foreground color, so text being edited follows the swatch. A text layer merely
             // selected keeps its color: it changes only while its text is open for editing.
             if tool == .type, textDraft != nil { setDraftTextColor(color) }
+            // A line being dragged uses this color, the one the Line bar is showing.
+            if var draft = shapeDraft, draft.kind == .line { draft.fill = color; shapeDraft = draft }
         }
     }
     func swapPaletteColors() {
@@ -135,6 +137,8 @@ extension EditorSession {
             case .dialog:
                 dialogColorChange?(commit ? colorPicker.color : colorPicker.original)
                 dialogColorChange = nil
+            case .shapeFill, .shapeStroke:
+                finishShapeColorPick(commit: commit)
             }
         }
         colorPicker = nil
@@ -269,10 +273,15 @@ extension EditorSession {
         guard settings != edit.settings else { return }
         updateFilter(settings, preview: edit.preview)
     }
+    /// Loads a palette swatch's color into the open picker: the foreground or background color is one more to sample.
+    func sampleSwatchIntoColorPicker(background: Bool) {
+        colorPicker?.pick(paletteColor(background: background))
+    }
+
     /// Loads the canvas color under a document point into the open picker.
     func sampleIntoColorPicker(at point: CGPoint) {
         guard let colorPicker, let color = sampleCompositeColor(at: point) else { return }
-        colorPicker.hsb.setRGB(color)
+        colorPicker.pick(color)
     }
 
     /// Composited sRGB color of the visible layers at one document pixel, as shown on
@@ -315,11 +324,17 @@ enum ColorPickerTarget: Equatable {
     /// Dither's Two Colors: the dark one or the light one.
     case dither(light: Bool)
     case text(draftID: UUID?)
+    /// A selected rectangle or ellipse's fill.
+    case shapeFill(layerID: UUID)
+    /// Its inside stroke, or — with no layer — the stroke color of the next rectangle or ellipse.
+    case shapeStroke(layerID: UUID?)
     /// A dialog's own color, such as Export JPEG's background for transparency. The dialog is told as it changes.
     case dialog(title: String)
     var title: String {
         switch self {
         case .text: return "Color Picker (Text Color)"
+        case .shapeFill: return "Color Picker (Fill Color)"
+        case .shapeStroke: return "Color Picker (Stroke Color)"
         case .effect(let kind): return "Color Picker (\(kind.rawValue) Color)"
         case .palette(let background): return background ? "Color Picker (Background Color)" : "Color Picker (Foreground Color)"
         case .gradientMap(let highlights): return highlights ? "Color Picker (Gradient Map Highlights)" : "Color Picker (Gradient Map Shadows)"
@@ -335,20 +350,96 @@ enum ColorPickerTarget: Equatable {
 /// The open color picker's working color. Nothing is written to the palette until OK.
 @Observable
 final class ColorPickerState {
+    enum Channel: Int, CaseIterable {
+        case red, green, blue
+
+        var component: WritableKeyPath<PaletteColor, CGFloat> {
+            switch self {
+            case .red: \.red
+            case .green: \.green
+            case .blue: \.blue
+            }
+        }
+    }
+
+    private enum Field: Equatable { case hex, channel(Channel) }
+
     let target: ColorPickerTarget
     var background: Bool { target == .palette(background: true) }
     let original: PaletteColor
     /// The foreground picker opened while text was being edited: that text and the color it had.
     var editedText: (draftID: UUID, style: LayerTextStyle)?
-    var hsb: PickerHSB
+    private var workingHSB: PickerHSB
+    var hsb: PickerHSB {
+        get { workingHSB }
+        set { update(newValue, keeping: nil) }
+    }
     var color: PaletteColor { hsb.rgb.quantized }
+    private(set) var hexDraft: String
+    private var channelDrafts: [String]
+
     init(target: ColorPickerTarget, original: PaletteColor) {
         self.target = target
         self.original = original
-        hsb = PickerHSB(original)
+        workingHSB = PickerHSB(original)
+        hexDraft = original.hex
+        channelDrafts = Channel.allCases.map { String(Int((original[keyPath: $0.component] * 255).rounded())) }
     }
     convenience init(background: Bool, original: PaletteColor) {
         self.init(target: .palette(background: background), original: original)
+    }
+
+    func pick(_ rgb: PaletteColor) { update(rgb, keeping: nil) }
+
+    func editHex(_ draft: String) {
+        hexDraft = draft
+        if let rgb = PaletteColor(typedHex: draft), rgb != color { update(rgb, keeping: .hex) }
+    }
+
+    func finishEditingHex() {
+        if let rgb = PaletteColor(hex: hexDraft) { pick(rgb) }
+        else { hexDraft = color.hex }
+    }
+
+    func channelValue(_ channel: Channel) -> Int { Int((color[keyPath: channel.component] * 255).rounded()) }
+    func channelDraft(_ channel: Channel) -> String { channelDrafts[channel.rawValue] }
+
+    func setChannel(_ channel: Channel, to value: Int) {
+        pick(color(replacing: channel, with: value))
+    }
+
+    func editChannel(_ channel: Channel, draft: String) {
+        channelDrafts[channel.rawValue] = draft
+        if let value = Int(draft.trimmingCharacters(in: .whitespaces)) {
+            update(color(replacing: channel, with: value), keeping: .channel(channel))
+        }
+    }
+
+    func finishEditingChannel(_ channel: Channel) {
+        let text = String(channelValue(channel))
+        if channelDraft(channel) != text { channelDrafts[channel.rawValue] = text }
+    }
+
+    private func color(replacing channel: Channel, with value: Int) -> PaletteColor {
+        var rgb = color
+        rgb[keyPath: channel.component] = CGFloat(min(255, max(0, value))) / 255
+        return rgb
+    }
+
+    private func update(_ rgb: PaletteColor, keeping field: Field?) {
+        var updated = hsb
+        updated.setRGB(rgb)
+        update(updated, keeping: field)
+    }
+
+    /// Only preserve the field that supplied this edit. A sample refreshes every field, even if it picks the same RGB.
+    private func update(_ updated: PickerHSB, keeping field: Field?) {
+        if workingHSB != updated { workingHSB = updated }
+        if field != .hex {
+            let text = color.hex
+            if hexDraft != text { hexDraft = text }
+        }
+        for channel in Channel.allCases where field != .channel(channel) { finishEditingChannel(channel) }
     }
 }
 
@@ -417,5 +508,14 @@ extension PaletteColor {
         if text.count == 3 { text = text.map { "\($0)\($0)" }.joined() }
         guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
         self.init(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255, blue: CGFloat(value & 0xFF) / 255)
+    }
+
+    /// A hex value part-way through being typed, read as it stands with the missing digits as zeros, so the color
+    /// follows each digit: "F" is F00000, "FF8" FF8000. Nil for anything that isn't one to six hex digits.
+    init?(typedHex text: String) {
+        var digits = text.trimmingCharacters(in: .whitespaces)
+        if digits.hasPrefix("#") { digits.removeFirst() }
+        guard (1...6).contains(digits.count), digits.allSatisfy(\.isHexDigit) else { return nil }
+        self.init(hex: digits.padding(toLength: 6, withPad: "0", startingAt: 0))
     }
 }

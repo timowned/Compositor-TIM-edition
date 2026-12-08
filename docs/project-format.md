@@ -1,8 +1,8 @@
-# Compositor project format, versions 1–25
+# Compositor project format, versions 1–28
 
 A `.comp` file is a macOS document package containing `manifest.json` and an `images/` directory of `<layer UUID>.png` assets.
 
-The manifest identifies `com.compositor.project`, version `25` for new saves (versions `1`–`24` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
+The manifest identifies `com.compositor.project`, version `28` for new saves (versions `1`–`27` remain readable), and the sRGB working space. It stores document UUID, pixel dimensions, active layer UUID, and layers in bottom-to-top order. Each layer stores its UUID, name, visibility, transform (origin, size, clockwise rotation, flips, sampling), and optional image filename. Blank layers have no image asset.
 
 Embedded PNGs preserve source pixels and transparency; transforms remain separate. Projects survive moving or deleting imported source photos. Saving uses a coordinated atomic package replacement. Unsupported versions, invalid metadata, missing assets, unsafe paths, and oversized data are rejected before replacing the live document.
 
@@ -41,7 +41,7 @@ Version 11 lets those letters use different faces too: optional `fontRuns` in th
 Later fields are optional and not gated on the version, so older readers ignore them and keep the pixels or the linked mask as they were:
 
 - `maskPlacement` and `maskLinked`: an unlinked mask (`maskLinked` false; missing means linked) keeps its own transform in `maskPlacement`, a document-space rectangle like the layer transform, and no longer follows the layer when it moves. Both require a `maskFile`.
-- `shape`: a layer made with the Shape tool keeps its style (`kind`, `red`/`green`/`blue`, `cornerRadius` in document pixels, and for lines `lineWidth` plus `start` and `end` as fractions of the layer box, and optional `lineStyle` and `lineCap` (version 15)) so it redraws cleanly when scaled. Its PNG is still an ordinary raster; once anything else changes those pixels the metadata is dropped.
+- `shape`: a layer made with the Shape tool keeps its style (`kind`, `red`/`green`/`blue`, `cornerRadius` in document pixels, and for lines `lineWidth` plus `start` and `end` as fractions of the layer box, and optional `lineStyle` and `lineCap` (version 15), and for rectangles and ellipses an optional inside stroke `strokeWidth` plus `strokeRed`/`strokeGreen`/`strokeBlue` (version 22)) so it redraws cleanly when scaled. Its PNG is still an ordinary raster; once anything else changes those pixels the metadata is dropped.
 
 ### Editable text
 
@@ -49,7 +49,7 @@ Pixel layer records may include optional `text` metadata: content, PostScript fo
 
 ### Layer effects
 
-An optional `effects` record contains independent `stroke`, `shadow`, `colorOverlay`, `innerShadow`, `outerGlow` and `innerGlow` records. Stroke carries a size (0–500 layer pixels), a color, an opacity and an `inside` flag choosing which side of the edge it sits on; drop shadow and inner shadow each carry an angle, a distance, a blur, a color and an opacity; color overlay carries a color and an opacity; outer glow and inner glow each carry a size (0–500 layer pixels), a color and an opacity. Each supports optional `enabled` visibility (missing means visible); hidden effects keep all parameters and remain listed under their layer. Effects, including their visibility, are saved and participate in document undo. They stay with their layer through every edit, pixel edits included; Image Size scales their sizes, distances and blurs with the image. Canvas previews run on a serial background worker with a shared pixel budget; exports render the full-resolution effects. A record omitting an effect means that layer does not have it, so older readers see the effects they understand and ignore the rest.
+An optional `effects` record contains independent `stroke`, `shadow`, `colorOverlay`, `innerShadow`, `outerGlow`, `innerGlow` and (from version 24) `fill` records. Stroke carries a size (0–500 layer pixels), a color, an opacity and an `inside` flag choosing which side of the edge it sits on; drop shadow and inner shadow each carry an angle, a distance, a blur, a color and an opacity; color overlay carries a color and an opacity; outer glow and inner glow each carry a size (0–500 layer pixels), a color and an opacity. Each supports optional `enabled` visibility (missing means visible); hidden effects keep all parameters and remain listed under their layer. Effects, including their visibility, are saved and participate in document undo. They stay with their layer through every edit, pixel edits included; Image Size scales their sizes, distances and blurs with the image. Canvas previews run on a serial background worker with a shared pixel budget; exports render the full-resolution effects. A record omitting an effect means that layer does not have it, so older readers see the effects they understand and ignore the rest.
 
 Version 12 lets a layer's image file be a 16-bit PNG: a 16-bit layer, which keeps its pixels at 16 bits a channel (sRGB, premultiplied alpha as in every PNG layer) and is shown and edited through a copy rounded to 8 bits with a fine noise, made again on load rather than stored. Masks stay 8-bit. Nothing in the manifest changes: the PNG's own bit depth says which kind of layer it is. Files declaring versions 1–11 cannot contain 16-bit images, and older app builds reject v12.
 
@@ -83,3 +83,11 @@ Version 24 adds the `Color Fill` adjustment kind. Its optional `fillColor` objec
 
 
 Version 25 adds `Camera Raw Filter` to adjustment layers and Smart Filter stacks. Optional `cameraRawSettings` stores the complete Camera Raw settings, including Light, Color, Effects, Curve, Color Mixer, Color Grading, Detail, Optics, Geometry guides, and Calibration. Missing settings mean the default identity operation. Settings must match their normalized ranges and array limits. `noiseSeed` keeps grain stable between previews and project reloads. The original image stays embedded unchanged for Smart Filters. Files declaring versions 1–24 cannot contain this kind or field.
+
+Version 28 integrates the following original Compositor additions alongside TIM Edition metadata. Versions 22–25 were independently used by both branches. New saves use 28 so earlier builds reject unsupported combined data.
+
+Version 22 lets a rectangle or ellipse carry an inside stroke on its `shape` style: `strokeWidth` in document pixels (above 0, at most 5000) and `strokeRed`, `strokeGreen`, `strokeBlue` (0–1). The stroke is drawn inside the shape's box, so the layer keeps the size it was dragged out to, and the width stays in document pixels when the shape is scaled, as the corner radius does. Missing means no stroke. Lines cannot carry these fields. Files declaring 1–21 cannot contain them, and older app builds reject v22.
+
+Version 23 adds an optional movie link with a read-only sandbox bookmark, duration and playhead in seconds. The layer image stores the selected frame. Relinking restores scrubbing when the original movie is unavailable.
+
+Version 24 adds a `fill` record to a layer's `effects`, with an `opacity` (0–1) and the optional `enabled` every effect has. It fades the layer's own pixels to that opacity and leaves its other effects as they are, as Photoshop's Fill opacity does: a color overlay, inner glow and inner shadow stay at their own strength, kept to the layer's shape, so at 0 only the effects show. Files declaring versions 1–23 cannot contain it, and older app builds reject v24 rather than drawing the pixels the fill hides.

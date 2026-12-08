@@ -20,7 +20,7 @@ struct LayerAppearanceControls: View {
                                 range: 0...100,
                                 onStart: { session.beginOpacityEdit() },
                                 onEnd: { session.finishOpacityEdit() })
-                Slider(value: Binding(get: { sliderOpacity },
+                AppSlider(value: Binding(get: { sliderOpacity },
                                       set: { session.setLayerOpacity($0) }), in: 0...1,
                        onEditingChanged: { if $0 { session.beginOpacityEdit() } else { session.finishOpacityEdit() } })
                     .accessibilityValue(session.selectedLayersOpacity.map { "\(Int(($0 * 100).rounded())) percent" } ?? "Mixed")

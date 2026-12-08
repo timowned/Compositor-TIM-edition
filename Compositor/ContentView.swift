@@ -118,6 +118,10 @@ struct ContentView: View {
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("editor")) } action: { canvasFrame = $0 }
                     }
+                    if !session.canvasOnly, let layer = session.activeLayer, let movie = layer.movie {
+                        Divider()
+                        MovieTimeline(session: session, layer: layer, link: movie).id(layer.id)
+                    }
                     if !session.canvasOnly,
                        let gifLayerID = session.gifTimelineLayerID,
                        session.activeLayerID == gifLayerID,
@@ -141,7 +145,6 @@ struct ContentView: View {
                                     onDuplicateFrame: { await session.duplicateGIFFrame(at: $0, for: gifLayerID) },
                                     onDeleteFrame: { await session.deleteGIFFrames(at: [$0], for: gifLayerID) })
                             .id(gifLayerID)
-                            .frame(height: 110)
                             .releasesFocusOnCommit(session)
                     }
                 }
@@ -149,6 +152,7 @@ struct ContentView: View {
                     PanelResizeEdge(width: $layersPanelWidth, range: LayersPanel.widths)
                     // Clamped: a width saved when the panel could go narrower is brought into range.
                     AdjustmentsSidebar(session: session, width: min(LayersPanel.widths.upperBound, max(LayersPanel.widths.lowerBound, layersPanelWidth)))
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.layersPanelFrame = $0 }
                 }
             }
             if !session.canvasOnly {
@@ -163,7 +167,7 @@ struct ContentView: View {
     // Split again for 1.1: the chain outgrew the type checker once more.
     @ViewBuilder private var editorChrome: some View {
         editorStack
-        .background(Color(white: 0.14))
+        .background(CompositorAppearance.editorBackground)
         .background {
             if let applicationDelegate, applicationDelegate.projects.workspace == nil {
                 ProjectWindowBridge(controller: applicationDelegate.projects).frame(width: 0, height: 0)
@@ -171,7 +175,8 @@ struct ContentView: View {
         }
         .frame(minWidth: 800, minHeight: 520)
         .coordinateSpace(name: "editor")
-        .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType], isTargeted: $isDropTargeted) { providers, location in
+        .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType],
+                delegate: EditorDropDelegate(session: session, targeted: $isDropTargeted) { providers, location in
             guard session.levels == nil, !session.isProjectBusy, !session.showsNewDocument, !session.showsImporter, session.renamingLayerID == nil else { return false }
             let point: CGPoint?
             if let document = session.document, canvasFrame.contains(location) {
@@ -187,7 +192,7 @@ struct ContentView: View {
                 Task { await ImageFileDrop.importProviders(providers, into: session, at: point) }
             }
             return true
-        }
+        })
         .overlay {
             if isDropTargeted, acceptsDrop {
                 RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 3)
@@ -197,7 +202,6 @@ struct ContentView: View {
             }
         }
         .onAppear { applicationDelegate?.showEditor = { openWindow(id: "editor") } }
-        .preferredColorScheme(.dark)
         // Canvas Only (F): the canvas runs up under where the title bar was, so no gray strip is left across the top.
         // The toolbar itself is hidden and shown by the window (see `toggleCanvasOnly`), which lays its buttons out
         // again properly; hidden here instead, it came back with the tabs over the window buttons.
@@ -211,6 +215,7 @@ struct ContentView: View {
                     .disabled(session.isImporting || session.showsBusy || session.levels != nil)
                     .modifier(NewProjectDropTarget(workspace: applicationDelegate?.workspace))
             }
+            .sharedBackgroundVisibility(.hidden)
             ToolbarSpacer(.fixed, placement: .navigation)
             if let workspace = applicationDelegate?.workspace {
                 ToolbarItem(placement: .navigation) {
@@ -246,8 +251,10 @@ struct ContentView: View {
                         Image(systemName: "minus.magnifyingglass")
                     }.toolbarHoverBackground().help("Zoom out (⌘−)").disabled(session.document == nil)
                 }
-                .padding(.horizontal, 4)
+                .buttonStyle(EditorToolbarPillStyle())
+                .disabled(session.document == nil)
             }
+            .sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -308,7 +315,7 @@ struct ContentView: View {
         }
         // A folder brings in the images directly inside it.
         .fileImporter(isPresented: $session.showsImporter,
-                      allowedContentTypes: UTType.importableImages + [.folder], allowsMultipleSelection: true) { result in
+                      allowedContentTypes: UTType.importableImages + [.quickTimeMovie, .mpeg4Movie, .folder], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): Task { await session.importImages(urls) }
             case .failure(let error):
@@ -317,16 +324,14 @@ struct ContentView: View {
         }
         .alert("Import couldn’t finish", isPresented: Binding(
             get: { session.importError != nil }, set: { if !$0 { session.importError = nil } })) {
-                // No cancel role: an alert with only a cancel button gets a second OK of its own.
-                Button("OK") { session.importError = nil }
+                // No buttons: SwiftUI's own single OK, which clears the error through the binding. A button of ours got a
+                // second OK beside it.
             } message: { Text(session.importError ?? "") }
         .alert("Couldn’t paint", isPresented: Binding(get: { session.brushError != nil },
             set: { if !$0 { session.brushError = nil } })) {
-                Button("OK") { session.brushError = nil }
             } message: { Text(session.brushError ?? "") }
         .alert("Couldn’t crop", isPresented: Binding(get: { session.cropError != nil },
             set: { if !$0 { session.cropError = nil } })) {
-                Button("OK") { session.cropError = nil }
             } message: { Text(session.cropError ?? "") }
     }
     private func requestNewCanvas() {
@@ -335,7 +340,6 @@ struct ContentView: View {
     }
     private var welcome: some View {
         NewCanvasSheet(session: session,
-            onCreate: { session.createNewProject(width: $0, height: $1, resolution: $2, background: $3) },
             onOpen: { Task { await applicationDelegate?.projects.open() } },
             onOpenFromClipboard: { Task { await applicationDelegate?.workspace.openFromClipboard() } },
             canOpenFromClipboard: applicationDelegate?.workspace.canOpenFromClipboard ?? false)
@@ -490,5 +494,36 @@ private struct WidthReader: ViewModifier {
     @Binding var width: CGFloat
     func body(content: Content) -> some View {
         content.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// Files, images and layers dropped on the editor. A layer drag over the Layers panel's list or its blend and opacity
+/// controls is the list's own: those take it themselves, and in any sliver between them the editor leaves it alone,
+/// rather than flashing the "+" of a copy into this document for a frame.
+private struct EditorDropDelegate: DropDelegate {
+    let session: EditorSession
+    @Binding var targeted: Bool
+    let perform: ([NSItemProvider], CGPoint) -> Bool
+    private func isListDrag(_ info: DropInfo) -> Bool {
+        guard info.hasItemsConforming(to: [ProjectWorkspace.layerType]), !session.layersPanelFrame.isEmpty,
+              let window = NSApp.windows.first(where: { $0.isVisible && $0.frame.contains(NSEvent.mouseLocation) }),
+              let content = window.contentView else { return false }
+        let inWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let point = CGPoint(x: inWindow.x, y: content.bounds.height - inWindow.y)
+        // Within the panel, from the controls' top edge down; above them a drag is free to copy elsewhere.
+        let top = session.layerControlsFrame.isEmpty ? session.layersPanelFrame.minY : session.layerControlsFrame.minY
+        return session.layersPanelFrame.contains(point) && point.y >= top
+    }
+    func validateDrop(info: DropInfo) -> Bool { !isListDrag(info) }
+    func dropEntered(info: DropInfo) { targeted = !isListDrag(info) }
+    func dropExited(info: DropInfo) { targeted = false }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        targeted = !isListDrag(info)
+        return isListDrag(info) ? DropProposal(operation: .cancel) : nil
+    }
+    func performDrop(info: DropInfo) -> Bool {
+        targeted = false
+        guard !isListDrag(info) else { return false }
+        return perform(info.itemProviders(for: [UTType.fileURL.identifier, UTType.image.identifier, ProjectWorkspace.layerType]), info.location)
     }
 }

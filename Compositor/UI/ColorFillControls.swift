@@ -27,7 +27,7 @@ struct ColorFillControls: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Color Fill").font(.headline)
             ColorPickerSheet(state: picker, finish: { _ in }, docked: true,
-                             fieldSize: max(100, width - 72),
+                             fieldSize: max(100, width - 88),
                              finishEditing: { session.separateDockedAdjustmentUndoStep() },
                              changeColor: { session.setColorFill($0, layerID: layerID, documentID: documentID) })
         }

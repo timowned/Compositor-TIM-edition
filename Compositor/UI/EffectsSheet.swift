@@ -14,6 +14,7 @@ struct EffectsSheet: View {
             case .innerShadow: innerShadow
             case .outerGlow: outerGlow
             case .innerGlow: innerGlow
+            case .fill: fill
             }
             Divider()
             HStack {
@@ -45,12 +46,12 @@ struct EffectsSheet: View {
             }), range: 0...100, unit: "%")
             HStack(spacing: 10) {
                 Text("Position").frame(width: 64, alignment: .leading)
-                Picker("Position", selection: Binding(get: { effect.inside }, set: { inside in
+                CompositorSegmentedPicker("Position", selection: Binding(get: { effect.inside }, set: { inside in
                     session.changeEffects { $0.stroke?.inside = inside }
-                })) {
-                    Text("Outside").tag(false)
-                    Text("Inside").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }),
+                                         options: [false, true]) {
+                    $0 ? Text("Inside") : Text("Outside")
+                }.fixedSize()
                 Spacer()
             }
         }
@@ -150,6 +151,15 @@ struct EffectsSheet: View {
         }
     }
 
+    @ViewBuilder private var fill: some View {
+        Text("Fill").font(.headline)
+        if let effect = session.editingEffects.fill {
+            slider("Opacity", value: Binding(get: { CGFloat(effect.opacity * 100) }, set: { value in
+                session.changeEffects { $0.fill?.opacity = Double(value) / 100 }
+            }), range: 0...100, unit: "%")
+        }
+    }
+
     /// The effect's color, opened in the app's own picker.
     private func swatch(_ kind: LayerEffectKind) -> some View {
         let color = session.editingEffects.color(kind)
@@ -173,7 +183,7 @@ struct EffectsSheet: View {
                 .scrubbable(sensitivity: 1, value: value, range: limits)
             // A manually entered larger value stays intact; only the thumb is pinned
             // to the end of the slider until the user drags it again.
-            Slider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, value.wrappedValue)) },
+            AppSlider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, value.wrappedValue)) },
                                   set: { value.wrappedValue = $0 }), in: range)
             TextField(title, value: Binding(get: { Double(value.wrappedValue) },
                                             set: setAmount),
