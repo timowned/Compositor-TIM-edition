@@ -5,6 +5,7 @@ import SwiftUI
 /// Color Mixer, Detail, Optics, Geometry, and Calibration.
 struct CameraRawControls: View {
     @Bindable var session: EditorSession
+    var docked = false
     @State private var expanded: Set<Section> = [.light, .color, .colorGrading]
     @State private var optionMonitor: Any?
 
@@ -14,21 +15,24 @@ struct CameraRawControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             histogram
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Section.allCases) { section in
-                        disclosure(section)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 20)
+            if docked {
+                sections
+            } else {
+                ScrollView { sections.padding(.trailing, 20) }
+                    .padding(.trailing, -20)
+                    .frame(maxHeight: .infinity)
             }
-            .padding(.trailing, -20)
-            .frame(maxHeight: .infinity)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxHeight: docked ? nil : .infinity, alignment: .top)
         .onAppear { installOptionMonitor() }
         .onDisappear { removeOptionMonitor() }
+    }
+
+    private var sections: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Section.allCases) { section in disclosure(section) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var histogram: some View {

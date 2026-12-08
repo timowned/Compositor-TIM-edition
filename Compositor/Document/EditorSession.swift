@@ -5,7 +5,7 @@ struct ImageLayer: Identifiable, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.name == rhs.name && lhs.isVisible == rhs.isVisible && lhs.transform == rhs.transform
             && lhs.asset?.image === rhs.asset?.image && lhs.parentID == rhs.parentID && lhs.isGroup == rhs.isGroup && lhs.opacity == rhs.opacity && lhs.blendMode == rhs.blendMode && lhs.mask == rhs.mask && lhs.maskSourceID == rhs.maskSourceID && lhs.adjustment == rhs.adjustment && lhs.shape == rhs.shape && lhs.text == rhs.text && lhs.effects == rhs.effects
-            && lhs.gifAnimation == rhs.gifAnimation
+            && lhs.gifAnimation == rhs.gifAnimation && lhs.smartFilters == rhs.smartFilters && lhs.smartFiltersCreated == rhs.smartFiltersCreated
     }
     let id: UUID
     var asset: ImportedImage?
@@ -21,6 +21,9 @@ struct ImageLayer: Identifiable, Equatable {
     var mask: LayerMask?
     /// Masks scoped to frames in an imported GIF. The frames remain part of this one layer.
     var gifAnimation: GIFAnimation? = nil
+    var smartFilters: [SmartFilter] = []
+    var smartFiltersCreated = false
+    var hasSmartFilters: Bool { smartFiltersCreated || !smartFilters.isEmpty }
     var adjustment: LayerAdjustment?
     /// Set on layers the Shape tool made; see `liveShape`.
     var shape: LayerShape?
@@ -43,7 +46,7 @@ struct ImageLayer: Identifiable, Equatable {
         self.name = name
     }
 
-    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil) {
+    init(id: UUID, asset: ImportedImage?, name: String, isVisible: Bool, transform: LayerTransform, parentID: UUID? = nil, isGroup: Bool = false, opacity: Double = 1, blendMode: LayerBlendMode = .normal, mask: LayerMask? = nil, maskSourceID: UUID? = nil, adjustment: LayerAdjustment? = nil, shape: LayerShape? = nil, effects: LayerEffects? = nil, text: LayerText? = nil, gifAnimation: GIFAnimation? = nil, smartFilters: [SmartFilter] = [], smartFiltersCreated: Bool = false) {
         self.id = id
         self.asset = asset
         self.name = name
@@ -55,6 +58,8 @@ struct ImageLayer: Identifiable, Equatable {
         self.blendMode = blendMode
         self.mask = mask
         self.gifAnimation = gifAnimation
+        self.smartFilters = smartFilters
+        self.smartFiltersCreated = smartFiltersCreated
         self.maskSourceID = maskSourceID
         self.adjustment = adjustment
         self.shape = shape
@@ -100,7 +105,7 @@ enum NavigationTool: String, CaseIterable {
     /// Tools that draw and edit selections, sharing modifiers, moving, and nudging.
     var isSelectionTool: Bool { self == .marquee || self == .lasso || self == .wand }
     var symbol: String { self == .type ? "textformat" : self == .eyedropper ? "eyedropper" : self == .marquee ? "rectangle.dashed" : self == .lasso ? "lasso" : self == .wand ? "wand.and.stars" : self == .brush ? "paintbrush.pointed" : self == .spotHealing ? "bandage" : self == .cloneStamp ? "seal" : self == .blur ? "drop" : self == .gradient ? "square.bottomhalf.filled" : self == .shape ? "square.on.circle" : self == .crop ? "crop" : self == .move ? "arrow.up.left.and.arrow.down.right" : self == .hand ? "hand.raised" : "magnifyingglass" }
-    var label: String { self == .type ? "Type (T)" : self == .eyedropper ? "Eyedropper (I)" : self == .marquee ? "Marquee (M)" : self == .lasso ? "Lasso (L)" : self == .wand ? "Magic (W) · Tab switches Wand and Object" : self == .brush ? "Brush (B) · Eraser (E)" : self == .spotHealing ? "Spot Healing Brush (J)" : self == .cloneStamp ? "Clone Stamp (S) · Option-click sets the source" : self == .blur ? "Smear (R)" : self == .gradient ? "Gradient (G)" : self == .shape ? "Shape (U) · Shift-U switches Rectangle/Ellipse" : self == .crop ? "Crop (C)" : self == .move ? "Move / Transform (V)" : self == .hand ? "Hand (H)" : "Zoom (Z)" }
+    var label: String { self == .type ? "Type (T)" : self == .eyedropper ? "Eyedropper (I)" : self == .marquee ? "Marquee (M)" : self == .lasso ? "Lasso (L)" : self == .wand ? "Magic (W) · Tab cycles Wand, Object, and Quick Selection" : self == .brush ? "Brush (B) · Eraser (E)" : self == .spotHealing ? "Spot Healing Brush (J)" : self == .cloneStamp ? "Clone Stamp (S) · Option-click sets the source" : self == .blur ? "Smear (R)" : self == .gradient ? "Gradient (G)" : self == .shape ? "Shape (U) · Shift-U switches Rectangle/Ellipse" : self == .crop ? "Crop (C)" : self == .move ? "Move / Transform (V)" : self == .hand ? "Hand (H)" : "Zoom (Z)" }
 }
 
 private struct GIFLayerTimelineState {
@@ -116,7 +121,16 @@ private struct GIFLayerTimelineState {
 @Observable
 final class EditorSession {
     var skipsInitialClipboardCanvasSize = false
-    var document: CanvasDocument?
+    var document: CanvasDocument? {
+        willSet {
+            if document?.id != newValue?.id {
+                cancelQuickSelection()
+                invalidateAdjustmentEditors()
+                finishOpacityEdit()
+                visibilityIsolation = nil
+            }
+        }
+    }
     /// Runtime animation data keyed by the imported layer, so switching layers restores that GIF's timeline.
     private var gifTimelinesByLayerID: [UUID: GIFLayerTimelineState] = [:]
     private func gifTimeline(for layer: ImageLayer) -> GIFLayerTimelineState? {
@@ -171,9 +185,9 @@ final class EditorSession {
     }
 
     func displayedLayer(for layer: ImageLayer) -> ImageLayer {
-        guard gifTimeline(for: layer) != nil, let asset = displayedAsset(for: layer) else { return layer }
         var displayed = layer
-        displayed.asset = asset
+        if let asset = displayedAsset(for: layer) { displayed.asset = smartFilteredAsset(for: layer, source: asset) }
+        displayed.smartFilters = []
         return displayed
     }
 
@@ -199,7 +213,33 @@ final class EditorSession {
     var canvasFocusRequest = 0
     var showsSampleRing = true
     var adjustmentOriginal: LayerAdjustment?
-    var adjustmentEditingID: UUID? { didSet { resumeFileRequests() } }
+    var adjustmentEditingID: UUID? {
+        didSet {
+            adjustmentEditGeneration += 1
+            if adjustmentEditingID != nil { dockedAdjustmentRevision += 1 }
+            resumeFileRequests()
+        }
+    }
+    @ObservationIgnored var dockedAdjustmentHistoryID = UUID()
+    @ObservationIgnored var dockedAdjustmentRenderTask: Task<Void, Never>?
+    @ObservationIgnored var dockedAdjustmentPending: DockedPixelRender?
+    @ObservationIgnored var dockedAdjustmentPixelSource: ImageLayer?
+    @ObservationIgnored var dockedAdjustmentAppliedImage: CGImage?
+    @ObservationIgnored var dockedAdjustmentRenderFailed = false
+    @ObservationIgnored var dockedAdjustmentRenderGeneration = 0
+    var showsAdjustmentTab = false
+    var showsCameraRawTab = false
+    var dockedAdjustmentRevision = 0 {
+        didSet {
+            if dockedAdjustmentTitle != nil {
+                showsCameraRawTab = filterEdit?.kind == .cameraRaw || document?.layers.first(where: { $0.id == adjustmentEditingID })?.adjustment?.kind == .cameraRaw
+                showsAdjustmentTab = !showsCameraRawTab
+            }
+        }
+    }
+    var adjustmentEditGeneration = 0
+    var adjustmentNavigationPending = false
+    var adjustmentResolutionPresented = false
     /// The layer whose effects panel is open.
     var effectsEditing: LayerEffectSelection?
     var effectsEditingOriginal: LayerEffects?
@@ -247,9 +287,13 @@ final class EditorSession {
     private var projectWaiters: [CheckedContinuation<Void, Never>] = []
     private var fileRequestWaiters: [CheckedContinuation<Void, Never>] = []
     var canStartProjectOperation: Bool {
-        _ = showsBusy // Re-evaluate in the UI when a long operation starts or ends.
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && adjustmentEditingID == nil && !showsConversionSheet
+        _ = showsBusy
+        return (smartFilterEditing == nil || filterEdit?.kind == .cameraRaw) && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting
+            && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && (levels == nil || dockedAdjustmentTitle != nil)
+            && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil
+            && (adjustmentEditingID == nil || isPersistentAdjustmentEditing) && !showsConversionSheet
     }
+
     func waitForFileRequest() async {
         while !canStartProjectOperation {
             await withCheckedContinuation { fileRequestWaiters.append($0) }
@@ -301,7 +345,14 @@ final class EditorSession {
     @ObservationIgnored var maskDistortPreviewCache: MaskDistortPreviewCache?
     /// The last rounded rectangle drawn for a transform in progress, by layer, with the size it was drawn at.
     @ObservationIgnored var shapeTransformPreviewCache: [UUID: (size: CGSize, image: CGImage)] = [:]
-    var locksTransformRatio = true
+    private var locksMoveTransformRatio = false
+    var locksTransformRatio: Bool {
+        get { transformEdit?.persistent == true ? transformEdit?.locksRatio == true : locksMoveTransformRatio }
+        set {
+            if transformEdit?.persistent == true { transformEdit?.locksRatio = newValue }
+            else { locksMoveTransformRatio = newValue }
+        }
+    }
     /// Off by default: a Move-tool press drags the active layer; hold Cmd (or turn this on) to pick the layer under the pointer.
     var transformAutoSelect = ToolDefaults.bool("autoSelect", false) { didSet { ToolDefaults.set(transformAutoSelect, "autoSelect") } }
     /// The Move tool's transform box and handles (⌘H). Hidden, a drag anywhere just moves the layer;
@@ -321,8 +372,16 @@ final class EditorSession {
     func symbol(for tool: NavigationTool) -> String {
         tool == .brush && brushMode == .erase ? "eraser" : tool.symbol
     }
-    /// The Magic tool's two modes: Wand selects by color, Object traces the object under the pointer (Tab).
-    var wandMode: WandMode = .wand
+    /// The Magic tool's click and brush modes (Tab cycles through them).
+    var wandMode: WandMode = .wand {
+        didSet { if wandMode != oldValue { cancelQuickSelection() } }
+    }
+    var quickSelectionDiameter: CGFloat = 30
+    var quickSelectionSampleAllLayers = false
+    var quickSelectionModeChoice: SelectionMode = .add
+    var quickSelectionStroke: QuickSelectionStroke? {
+        didSet { if quickSelectionStroke == nil { resumeFileRequests() } }
+    }
     /// Clone Stamp: the source Option-click set (document pixels), its options, and — once a
     /// stroke has started — the offset from brush to source that aligned strokes keep.
     var cloneSource: CGPoint?
@@ -362,10 +421,31 @@ final class EditorSession {
     var pixelMove: PixelMove?
     @ObservationIgnored var pixelClipboard: PixelClipboard?
     @ObservationIgnored var copiedLayer: CopiedLayer?
-    var levels: LevelsEdit? { didSet { resumeFileRequests() } }
-    var hueSaturation: HueSaturationEdit?
+    var levels: LevelsEdit? {
+        didSet {
+            if levels != nil, levels !== oldValue { dockedAdjustmentRevision += 1 }
+            resumeFileRequests()
+        }
+    }
+    var hueSaturation: HueSaturationEdit? {
+        didSet {
+            if hueSaturation != nil, hueSaturation !== oldValue { dockedAdjustmentRevision += 1 }
+            resumeFileRequests()
+        }
+    }
     /// The open filter (Filter menu), and the settings the next one starts from.
-    var filterEdit: FilterEdit?
+    var filterEdit: FilterEdit? {
+        didSet {
+            if let filterEdit, filterEdit !== oldValue, filterEdit.kind.isStandardAdjustment, !filterEdit.repeating {
+                dockedAdjustmentRevision += 1
+            }
+            resumeFileRequests()
+        }
+    }
+    var collapsedSmartFilterLayerIDs: Set<UUID> = []
+    var smartFilterEditing: SmartFilterEditing?
+    var selectedSmartFilter: SmartFilterSelection?
+    @ObservationIgnored var smartFilterAssetCache: [UUID: SmartFilterAssetCacheEntry] = [:]
     var filterSettings = FilterSettings()
     /// What Filter › Last Filter runs again.
     var lastFilter: FilterKind?
@@ -433,7 +513,7 @@ final class EditorSession {
     /// Nothing in progress for Escape to cancel (a transform, crop, lasso, shape, gradient, stroke or text), so in
     /// fullscreen it leaves fullscreen instead.
     var escapeHasNothingToCancel: Bool {
-        textDraft == nil && levels == nil && brushStroke == nil && warpStroke == nil && lassoDraft == nil
+        textDraft == nil && levels == nil && quickSelectionStroke == nil && brushStroke == nil && warpStroke == nil && lassoDraft == nil
             && shapeDraft == nil && gradientEdit == nil && cropRect == nil && guideDrag == nil && transformEdit == nil
             && pixelMove == nil
     }
@@ -510,6 +590,12 @@ final class EditorSession {
         return LayerTransform(origin: CGPoint(x: minX, y: minY), size: CGSize(width: max(1, maxX - minX), height: max(1, maxY - minY)))
     }
     func selectLayer(_ id: UUID?) {
+        if dockedAdjustmentTitle != nil, id != activeLayerID {
+            requestAdjustmentNavigation { [weak self] in self?.selectLayer(id) }
+            return
+        }
+        guard smartFilterEditing == nil else { return }
+        selectedSmartFilter = nil
         effectSelection = nil
         if id != activeLayerID, !finishText() { return }
         guard brushStroke == nil, warpStroke == nil, levels == nil else { return }
@@ -518,8 +604,9 @@ final class EditorSession {
         revealActiveLayer()
     }
     func selectTool(_ value: NavigationTool) {
+        if tool != value { cancelQuickSelection() }
         if tool != value, !finishText() { return }
-        guard !isProjectBusy, brushStroke == nil, warpStroke == nil, levels == nil else { return }
+        guard !isProjectBusy, quickSelectionStroke == nil, brushStroke == nil, warpStroke == nil, levels == nil else { return }
         if tool != value { commitTransform(); cancelCrop(); resolveGradient(); cancelLasso(); cancelShape() }
         let from = Self.tipFamily(tool), to = Self.tipFamily(value)
         if from != to, let parked = parkedBrushTips[to] {
@@ -547,7 +634,7 @@ final class EditorSession {
     /// Tab steps the current tool through its own modes — the setting sitting at the left of its tool bar. Tools
     /// without modes (Move, Crop, Type, Eyedropper, Hand, Zoom) ignore it.
     func cycleToolMode() {
-        guard !isProjectBusy, brushStroke == nil, warpStroke == nil else { return }
+        guard !isProjectBusy, quickSelectionStroke == nil, brushStroke == nil, warpStroke == nil else { return }
         func next<T: CaseIterable & Equatable>(_ value: T) -> T where T.AllCases.Index == Int {
             let all = Array(T.allCases)
             let index = all.firstIndex(of: value) ?? 0
@@ -610,7 +697,10 @@ final class EditorSession {
         snapGuides = ([], [])
         blendPreview = nil
         finishOpacityEdit()
-        guard let edit = transformEdit else { return }
+        guard var edit = transformEdit else { return }
+        if edit.corners == DistortWarp.corners(of: edit.draft) {
+            edit.corners = nil
+        }
         defer {
             if transformDuplicate != nil { transformDuplicate = nil; endEdit() }
         }
@@ -750,7 +840,8 @@ final class EditorSession {
     @ObservationIgnored private var conversionContinuation: CheckedContinuation<Bool, Never>?
     /// Cancel pressed while a Photoshop file was still being read.
     @ObservationIgnored private var conversionCancelled = false
-    var opacityEditLayerID: UUID?
+    var opacityEditLayerIDs: Set<UUID>?
+    var visibilityIsolation: LayerVisibilityIsolation?
     var blendPreview: (layerID: UUID, mode: LayerBlendMode)?
     @ObservationIgnored var refreshCanvasPreview: (() -> Void)?
     var isMaskSelected = false {
@@ -770,19 +861,25 @@ final class EditorSession {
         displayed.mask = mask
         return displayed
     }
-    var selectedLayerIDs: Set<UUID> = []
+    var selectedLayerIDs: Set<UUID> = [] {
+        didSet { if selectedLayerIDs != oldValue { finishOpacityEdit() } }
+    }
     var activeLayerID: UUID? {
         didSet {
-            if activeLayerID != oldValue { isMaskSelected = false }
+            if activeLayerID != oldValue { isMaskSelected = false; selectedSmartFilter = nil }
             selectedLayerIDs = activeLayerID.map { [$0] } ?? []
         }
     }
     var renamingLayerID: UUID? { didSet { resumeFileRequests() } }
     let history = DocumentHistory()
-    var isModified: Bool { history.isModified }
+    var isModified: Bool {
+        _ = brushRevision
+        return history.isModified || dockedAdjustmentRenderTask != nil
+    }
     var canUseHistory: Bool {
+        _ = brushRevision
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && levels == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
+        return (smartFilterEditing == nil || filterEdit?.kind == .cameraRaw) && selectionAmountOperation == nil && colorRange == nil && textDraft == nil && !isProjectBusy && !isImporting && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && (levels == nil || dockedAdjustmentTitle != nil) && dockedAdjustmentRenderTask == nil && !showsNewDocument && !showsImporter && renamingLayerID == nil && importError == nil && transformEdit == nil && !showsConversionSheet
     }
     var canUndo: Bool { canUseHistory && (history.canUndo || gradientEdit != nil) }
     var canRedo: Bool { canUseHistory && history.canRedo }
@@ -790,13 +887,19 @@ final class EditorSession {
     func undo() {
         // Like Photoshop, the first Undo discards a pending gradient.
         if gradientEdit != nil { cancelGradient(); return }
+        finishOpacityEdit()
         guard canUndo, let snapshot = history.undo() else { return }
+        invalidateAdjustmentEditors()
         restore(snapshot)
+        if showsCameraRawTab { showCameraRawTab() }
     }
 
     func redo() {
+        finishOpacityEdit()
         guard canRedo, let snapshot = history.redo() else { return }
+        invalidateAdjustmentEditors()
         restore(snapshot)
+        if showsCameraRawTab { showCameraRawTab() }
     }
 
     private func restore(_ snapshot: DocumentHistory.Snapshot) {
@@ -806,6 +909,7 @@ final class EditorSession {
         let changedCanvas = document?.id != snapshot.document?.id || document?.size != snapshot.document?.size
         let keepMaskTarget = isMaskSelected && activeLayerID == snapshot.activeLayerID
         document = snapshot.document
+        visibilityIsolation = snapshot.visibilityIsolation
         activeLayerID = snapshot.activeLayerID
         isMaskSelected = keepMaskTarget && activeLayer?.mask != nil
         if changedCanvas, let document { viewport.fit(documentSize: document.size) }
@@ -813,12 +917,12 @@ final class EditorSession {
 
     /// Nestable transaction boundary; future tools can group a complete gesture.
     func beginEdit(_ name: String) {
-        history.begin(name, document: document, selection: activeLayerID)
+        history.begin(name, document: document, selection: activeLayerID, visibilityIsolation: visibilityIsolation)
     }
 
-    func endEdit() {
+    func endEdit(coalescingID: UUID? = nil) {
         if let before = history.endingEditBefore { keepLayerDepths(since: before) }
-        history.end(document: document, selection: activeLayerID)
+        history.end(document: document, selection: activeLayerID, visibilityIsolation: visibilityIsolation, coalescingID: coalescingID)
         gifTimelinesByLayerID = gifTimelinesByLayerID.filter { $0.value.source != nil }
     }
     var activeLayer: ImageLayer? { document?.layers.first { $0.id == activeLayerID } }
@@ -831,16 +935,17 @@ final class EditorSession {
     /// layer changes through all of them; the panel's actions check it themselves.
     var layersLookEditable: Bool {
         selectionAmountOperation == nil && colorRange == nil && textDraft == nil && document != nil && !showsBusy
+            && !adjustmentNavigationPending && !adjustmentResolutionPresented
             && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil
             && transformEdit?.persistent != true && cropRect == nil && gradientEdit == nil
-            && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
+            && (dockedAdjustmentTitle != nil || (hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil))
     }
     var canEditLayers: Bool { transformEdit == nil && canEditLayersOnceTransformCommitted }
     /// As `canEditLayers`, but for a command that commits a pending transform first, so a move in progress doesn't
     /// stop it.
     var canEditLayersOnceTransformCommitted: Bool {
         _ = showsBusy
-        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && document != nil && brushStroke == nil && warpStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
+        return selectionAmountOperation == nil && colorRange == nil && textDraft == nil && document != nil && brushStroke == nil && warpStroke == nil && quickSelectionStroke == nil && !isProjectBusy && !isImporting && !showsNewDocument && !showsImporter && renamingLayerID == nil && cropRect == nil && gradientEdit == nil && pixelMove == nil && hueSaturation == nil && levels == nil && filterEdit == nil && adjustmentEditingID == nil
     }
 
     func addBlankLayer() {
@@ -905,6 +1010,7 @@ final class EditorSession {
     func toggleLayerVisibility(_ id: UUID) {
         guard canEditLayers, let index = document?.layers.firstIndex(where: { $0.id == id }) else { return }
         beginEdit(document?.layers[index].isVisible == true ? "Hide Layer" : "Show Layer")
+        visibilityIsolation = nil
         defer { endEdit() }
         document?.layers[index].isVisible.toggle()
     }
@@ -916,6 +1022,7 @@ final class EditorSession {
         let ids = selectedLayerIDs.union([active.id])
         let visible = !active.isVisible
         beginEdit(visibilityTitle)
+        visibilityIsolation = nil
         defer { endEdit() }
         guard let layers = document?.layers else { return }
         document?.layers = layers.map { layer in
@@ -935,12 +1042,14 @@ final class EditorSession {
         guard canEditLayers, let layer = document?.layers.first(where: { $0.id == id }) else { return nil }
         let visible = !layer.isVisible
         beginEdit(visible ? "Show Layer" : "Hide Layer")
+        visibilityIsolation = nil
         setVisibilityInSwipe(id, visible: visible)
         return visible
     }
     func setVisibilityInSwipe(_ id: UUID, visible: Bool) {
         guard let index = document?.layers.firstIndex(where: { $0.id == id }),
               document?.layers[index].isVisible != visible else { return }
+        visibilityIsolation = nil
         document?.layers[index].isVisible = visible
     }
     func endVisibilitySwipe() { endEdit() }
@@ -1116,7 +1225,7 @@ final class EditorSession {
             cameraRawAfterImport = nil
             if document?.layers.contains(where: { $0.id == layer }) == true {
                 selectLayer(layer)
-                beginFilter(.cameraRaw)
+                showCameraRawTab()
             }
         }
     }

@@ -45,9 +45,18 @@ actor ImageExporter {
                       layer.maskFile == nil || snapshot.masks[layer.id] != nil else { throw ProjectError.missingImage }
             }
             try LiveMaskGraph.validate(snapshot.manifest.layers)
+            // Drawing closures cannot throw. Remember a filter failure and fail the export after drawing;
+            // never substitute the original pixels. Render on demand rather than retaining every layer's output.
+            var filterError: (any Error)?
             let live = LiveMaskRenderer(bounds: CGRect(x: 0, y: 0, width: width, height: height), source: { records[$0]?.maskSourceID }) { id, target in
                 guard let layer = records[id], let asset = snapshot.images[id] else { return }
-                let image = sixteenBit ? (try? DeepLayer.flattened(asset)) ?? asset.image : asset.image
+                let image: CGImage
+                if let filters = layer.smartFilters, filters.contains(where: \.enabled) {
+                    do {
+                        let source = try DeepLayer.flattened(asset) ?? asset.image
+                        image = try SmartFilterRenderer.render(image: source, filters: filters)
+                    } catch { filterError = error; return }
+                } else { image = sixteenBit ? (try? DeepLayer.flattened(asset)) ?? asset.image : asset.image }
                 let opacity = layer.effectiveOpacity(in: records)
                 let mask = snapshot.mask(for: layer).flatMap { $0.clipImage(placement: $0.placement, over: layer.transform, width: image.width, height: image.height) }
                 let effects = LayerEffectsRenderer.cached(image, mask: mask, effects: layer.effects)
@@ -81,6 +90,7 @@ actor ImageExporter {
                 let clip = FolderMaskClip(image: image, transform: folder.transform)
                 return { clip.apply(center: folder.transform.center, in: $0) }
             }, in: context) { live.drawComposite($0, in: context) }
+            if let filterError { throw filterError }
             guard let image = context.makeImage() else { throw ExportError.render }
             return ExportRaster(image: image, resolution: snapshot.manifest.resolution ?? 72)
         }

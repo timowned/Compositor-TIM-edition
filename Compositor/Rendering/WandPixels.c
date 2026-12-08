@@ -1,12 +1,14 @@
 #include "WandPixels.h"
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 enum { EAST = 1, SOUTH = 2, WEST = 4, NORTH = 8 };
 // Outlines with more pixel edges than this are refused: the path would be too slow to draw.
 static const size_t wand_edge_limit = 8000000;
 
-static inline int wand_matches(const uint8_t *p, const int reference[4], int tolerance) {
+static inline int wand_matches(const uint8_t *p, const int reference[4], int tolerance, int minimumAlpha) {
+    if (p[3] < minimumAlpha) return 0;
     for (int c = 0; c < 4; ++c) {
         int d = (int)p[c] - reference[c];
         if (d < -tolerance || d > tolerance) return 0;
@@ -14,10 +16,10 @@ static inline int wand_matches(const uint8_t *p, const int reference[4], int tol
     return 1;
 }
 
-long wand_mask(const uint8_t *rgba, size_t width, size_t height, size_t stride,
-               size_t seedX, size_t seedY, size_t radius, int tolerance, int contiguous, uint8_t *mask) {
+static long wand_fill(const uint8_t *rgba, size_t width, size_t height, size_t stride,
+               size_t seedX, size_t seedY, size_t radius, int tolerance, int contiguous, uint8_t *mask, int clear) {
     if (!width || !height) return 0;
-    memset(mask, 0, width * height);
+    if (clear) memset(mask, 0, width * height);
     if (seedX >= width || seedY >= height) return 0;
     size_t x0 = seedX > radius ? seedX - radius : 0, x1 = seedX + radius < width ? seedX + radius : width - 1;
     size_t y0 = seedY > radius ? seedY - radius : 0, y1 = seedY + radius < height ? seedY + radius : height - 1;
@@ -34,7 +36,7 @@ long wand_mask(const uint8_t *rgba, size_t width, size_t height, size_t stride,
             const uint8_t *row = rgba + y * stride;
             uint8_t *out = mask + y * width;
             for (size_t x = 0; x < width; ++x)
-                if (wand_matches(row + x * 4, reference, tolerance)) { out[x] = 255; ++count; }
+                if (wand_matches(row + x * 4, reference, tolerance, clear ? 0 : 16)) { out[x] = 255; ++count; }
         }
         return count;
     }
@@ -51,10 +53,10 @@ long wand_mask(const uint8_t *rgba, size_t width, size_t height, size_t stride,
         size_t x = stack[top * 2], y = stack[top * 2 + 1];
         const uint8_t *row = rgba + y * stride;
         uint8_t *out = mask + y * width;
-        if (out[x] || !wand_matches(row + x * 4, reference, tolerance)) continue;
+        if (out[x] || !wand_matches(row + x * 4, reference, tolerance, clear ? 0 : 16)) continue;
         size_t left = x, right = x;
-        while (left > 0 && !out[left - 1] && wand_matches(row + (left - 1) * 4, reference, tolerance)) --left;
-        while (right + 1 < width && !out[right + 1] && wand_matches(row + (right + 1) * 4, reference, tolerance)) ++right;
+        while (left > 0 && !out[left - 1] && wand_matches(row + (left - 1) * 4, reference, tolerance, clear ? 0 : 16)) --left;
+        while (right + 1 < width && !out[right + 1] && wand_matches(row + (right + 1) * 4, reference, tolerance, clear ? 0 : 16)) ++right;
         memset(out + left, 255, right - left + 1);
         count += (long)(right - left + 1);
         for (int side = 0; side < 2; ++side) {
@@ -64,7 +66,7 @@ long wand_mask(const uint8_t *rgba, size_t width, size_t height, size_t stride,
             const uint8_t *nout = mask + ny * width;
             int inRun = 0;
             for (size_t nx = left; nx <= right; ++nx) {
-                int candidate = !nout[nx] && wand_matches(nrow + nx * 4, reference, tolerance);
+                int candidate = !nout[nx] && wand_matches(nrow + nx * 4, reference, tolerance, clear ? 0 : 16);
                 if (candidate && !inRun) {
                     if (top == capacity) {
                         size_t *grown = realloc(stack, capacity * 4 * sizeof(size_t));
@@ -81,6 +83,56 @@ long wand_mask(const uint8_t *rgba, size_t width, size_t height, size_t stride,
         }
     }
     free(stack);
+    return count;
+}
+
+long wand_mask(const uint8_t *rgba, size_t width, size_t height, size_t stride,
+               size_t seedX, size_t seedY, size_t radius, int tolerance, int contiguous, uint8_t *mask) {
+    return wand_fill(rgba, width, height, stride, seedX, seedY, radius, tolerance, contiguous, mask, 1);
+}
+
+// Brush seeds share a visited mask, so already-selected areas aren't flooded again.
+// Local color variation allows textured areas to grow while high-contrast borders stop the fill.
+long quick_selection_dab(const uint8_t *rgba, size_t width, size_t height, size_t stride,
+                         double cx, double cy, double radius, uint8_t *mask) {
+    if (!width || !height || !isfinite(cx) || !isfinite(cy) || !isfinite(radius) || radius <= 0) return 0;
+    int step = (int)fmax(1, floor(radius / 3));
+    long count = 0;
+    for (int dy = -(int)radius; dy <= (int)radius; dy += step) {
+        for (int dx = -(int)radius; dx <= (int)radius; dx += step) {
+            if (dx * dx + dy * dy > radius * radius) continue;
+            long x = (long)floor(cx + dx), y = (long)floor(cy + dy);
+            if (x < 0 || y < 0 || (size_t)x >= width || (size_t)y >= height) continue;
+            if (mask[y * width + x] || rgba[y * stride + x * 4 + 3] < 16) continue;
+            int low[3] = {255, 255, 255}, high[3] = {0, 0, 0};
+            for (long ny = y - 1; ny <= y + 1; ++ny) {
+                for (long nx = x - 1; nx <= x + 1; ++nx) {
+                    if (nx < 0 || ny < 0 || (size_t)nx >= width || (size_t)ny >= height) continue;
+                    const uint8_t *pixel = rgba + ny * stride + nx * 4;
+                    for (int c = 0; c < 3; ++c) {
+                        if (pixel[c] < low[c]) low[c] = pixel[c];
+                        if (pixel[c] > high[c]) high[c] = pixel[c];
+                    }
+                }
+            }
+            int variation = 0;
+            for (int c = 0; c < 3; ++c)
+                if (high[c] - low[c] > variation) variation = high[c] - low[c];
+            int tolerance = 24 + variation / 2;
+            if (tolerance > 64) tolerance = 64;
+            long added = wand_fill(rgba, width, height, stride, x, y, 0, tolerance, 1, mask, 0);
+            if (added < 0) return -1;
+            count += added;
+        }
+    }
+    // Include the exact center even for a subpixel brush or a grid that misses it.
+    long x = (long)floor(cx), y = (long)floor(cy);
+    if (x >= 0 && y >= 0 && (size_t)x < width && (size_t)y < height
+        && !mask[y * width + x] && rgba[y * stride + x * 4 + 3] >= 16) {
+        long added = wand_fill(rgba, width, height, stride, x, y, 0, 32, 1, mask, 0);
+        if (added < 0) return -1;
+        count += added;
+    }
     return count;
 }
 

@@ -4,6 +4,7 @@ import SwiftUI
 /// own controls always agree.
 struct HueSaturationSheet: View {
     @Bindable var session: EditorSession
+    var docked = false
 
     private var edit: HueSaturationEdit? { session.hueSaturation }
     private var current: HueSaturationSettings { edit?.settings ?? HueSaturationSettings() }
@@ -31,13 +32,19 @@ struct HueSaturationSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: docked ? 12 : 16) {
+            let headerLayout = docked && showsSpectrum
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: docked ? 8 : 12))
+            headerLayout {
                 Picker("Range", selection: settings.range) {
                     ForEach(ColorRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.menu).frame(width: 160).labelsHidden().disabled(current.colorize)
-                Spacer()
+                .pickerStyle(.menu).labelsHidden()
+                    .frame(width: docked ? nil : 160)
+                    .frame(maxWidth: docked ? .infinity : nil, alignment: .leading)
+                    .disabled(current.colorize)
+                if !docked { Spacer() }
                 samplingControls
             }
             slider("Hue", value: settings.hue, range: hueRange, unit: "°", track: hueTrack, reset: resetValues.hue)
@@ -49,28 +56,33 @@ struct HueSaturationSheet: View {
                 SpectrumEditor(settings: settings)
                 Toggle("Apply outside this range instead", isOn: settings.invertRange)
             }
-            HStack(spacing: 18) {
+            let optionsLayout = docked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 18))
+            optionsLayout {
                 Toggle("Colorize", isOn: Binding(get: { current.colorize }, set: { colorize in
                     // Photoshop starts colorizing at hue 0, saturation 25.
                     settings.wrappedValue = colorize ? .colorizeStart : HueSaturationSettings()
                 }))
                 // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-                if session.adjustmentOriginal == nil { Toggle("Preview", isOn: preview) }
-                Button("Reset") { settings.wrappedValue = current.colorize ? .colorizeStart : HueSaturationSettings() }
-                Spacer()
+                if !docked && session.adjustmentOriginal == nil { Toggle("Preview", isOn: preview) }
+                Button("Reset") { if docked { session.separateDockedAdjustmentUndoStep() }; settings.wrappedValue = current.colorize ? .colorizeStart : HueSaturationSettings() }
+                if !docked { Spacer() }
             }
             if session.adjustmentOriginal == nil && session.selection != nil {
                 Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelHueSaturation() }.configuredNativeShortcut(.escape)
-                Spacer()
-                Button("OK") { Task { await session.commitHueSaturation() } }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+            if !docked {
+                Divider()
+                HStack {
+                    Button("Cancel") { session.cancelHueSaturation() }.configuredNativeShortcut(.escape)
+                    Spacer()
+                    Button("OK") { Task { await session.commitHueSaturation() } }
+                        .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                }
             }
         }
-        .padding(24).frame(width: 460).fixedSize()
+        .padding(docked ? 12 : 24).frame(width: docked ? nil : 460)
+        .frame(maxWidth: docked ? .infinity : nil, alignment: .leading)
+        .fixedSize(horizontal: !docked, vertical: true)
     }
 
     /// Eyedroppers set the selected range from the image; the targeted tool drags on it.
@@ -125,20 +137,31 @@ struct HueSaturationSheet: View {
     /// A colored slider plus an exact field. A double-click on the title or knob resets that one value.
     private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String,
                         track: CameraRawSliderTrack, reset: Double) -> some View {
-        HStack(spacing: 10) {
-            Text(title).frame(width: 76, alignment: .leading)
-                .onTapGesture(count: 2) { value.wrappedValue = reset }
-                .scrubbable(sensitivity: 1, value: value, range: range)
-            CameraRawSlider(value: value.wrappedValue, range: range, track: track, help: "\(title). Double-click to reset.",
-                            onChange: { value.wrappedValue = $0.rounded() }, onReset: { value.wrappedValue = reset })
-            TextField(title, value: value, format: .number.precision(.fractionLength(0)))
-                .frame(width: 48).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                .unitSuffix(unit)
-                // A field's own submit swallows Return, so it confirms the window itself, as OK does.
-                .onSubmit {
-                    value.wrappedValue = min(range.upperBound, max(range.lowerBound, value.wrappedValue))
-                    Task { await session.commitHueSaturation() }
+        let label = Text(title)
+            .onTapGesture(count: 2) { value.wrappedValue = reset }
+            .scrubbable(sensitivity: 1, value: value, range: range)
+        let slider = CameraRawSlider(value: value.wrappedValue, range: range, track: track, help: "\(title). Double-click to reset.",
+                                     onChange: { value.wrappedValue = $0.rounded() }, onReset: { value.wrappedValue = reset })
+        let field = TextField(title, value: value, format: .number.precision(.fractionLength(0)))
+            .frame(width: 48).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+            .unitSuffix(unit)
+            .onSubmit {
+                value.wrappedValue = min(range.upperBound, max(range.lowerBound, value.wrappedValue))
+                Task { await session.commitHueSaturation() }
+            }
+        return Group {
+            if docked {
+                VStack(spacing: 6) {
+                    HStack { label; Spacer(); field }
+                    slider
                 }
+            } else {
+                HStack(spacing: 10) {
+                    label.frame(width: 76, alignment: .leading)
+                    slider
+                    field
+                }
+            }
         }
     }
 }

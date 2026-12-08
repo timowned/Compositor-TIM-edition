@@ -22,7 +22,7 @@ extension EditorSession {
                     timing: animation.timing == GIFFrameTiming() ? nil : ProjectGIFTimingRecord(animation.timing))
             }
             return ProjectLayerRecord(id: layer.id, name: layer.name, isVisible: layer.isVisible,
-                transform: layer.transform, imageFile: asset?.file(for: layer.id), parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.mask == nil ? nil : "\(layer.id.uuidString).mask.png", maskEnabled: layer.mask?.isEnabled, maskSourceID: layer.maskSourceID, adjustment: layer.adjustment, maskPlacement: layer.mask?.placement, maskLinked: layer.mask?.isLinked, shape: layer.liveShape?.style, effects: layer.effects, text: layer.liveText?.style, gif: gif)
+                transform: layer.transform, imageFile: asset?.file(for: layer.id), parentID: layer.parentID, isGroup: layer.isGroup, opacity: layer.opacity, blendMode: layer.blendMode, maskFile: layer.mask == nil ? nil : "\(layer.id.uuidString).mask.png", maskEnabled: layer.mask?.isEnabled, maskSourceID: layer.maskSourceID, adjustment: layer.adjustment, smartFilters: layer.hasSmartFilters ? layer.smartFilters : nil, maskPlacement: layer.mask?.placement, maskLinked: layer.mask?.isLinked, shape: layer.liveShape?.style, effects: layer.effects, text: layer.liveText?.style, gif: gif)
         }
         return ProjectSnapshot(manifest: ProjectManifest(resolution: document.resolution, documentID: document.id, width: document.width,
             height: document.height, activeLayerID: activeLayerID, layers: layers,
@@ -32,8 +32,12 @@ extension EditorSession {
 
     /// Called only after the entire package has successfully validated and loaded.
     func installProject(_ snapshot: ProjectSnapshot, from url: URL) {
+        invalidateAdjustmentEditors()
+        finishOpacityEdit()
+        visibilityIsolation = nil
         clearGIFTimeline()
         collapsedGroupIDs = []
+        collapsedSmartFilterLayerIDs = []
         isMaskSelected = false
         cancelCrop()
         guideDrag = nil
@@ -70,6 +74,7 @@ extension EditorSession {
     func clearProject() {
         clearGIFTimeline()
         collapsedGroupIDs = []
+        collapsedSmartFilterLayerIDs = []
         isMaskSelected = false
         cancelCrop()
         transformEdit = nil
@@ -99,7 +104,7 @@ extension ProjectSnapshot {
                        shape: LayerShape.loaded($0.shape, image: images[$0.id]?.image),
                        effects: $0.effects,
                        text: LayerText.loaded($0.text, image: images[$0.id]?.image),
-                       gifAnimation: animations[$0.id])
+                       gifAnimation: animations[$0.id], smartFilters: $0.smartFilters ?? [], smartFiltersCreated: $0.smartFilters != nil)
         }
     }
 }

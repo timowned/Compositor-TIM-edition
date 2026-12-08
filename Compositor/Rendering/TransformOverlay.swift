@@ -26,7 +26,10 @@ struct TransformOverlayGeometry: Equatable {
     func hit(_ point: CGPoint) -> TransformDrag.Mode? {
         func near(_ other: CGPoint) -> Bool { hypot(point.x - other.x, point.y - other.y) <= 10 }
         if showsRotation, near(rotationHandle) { return .rotate }
-        if let index = handles.firstIndex(where: near) { return .resize(index) }
+        if let index = handles.indices.filter({ near(handles[$0]) }).min(by: {
+            hypot(point.x - handles[$0].x, point.y - handles[$0].y)
+                < hypot(point.x - handles[$1].x, point.y - handles[$1].y)
+        }) { return .resize(index) }
         for (start, end, handle) in [(0, 2, 1), (2, 4, 3), (4, 6, 5), (6, 0, 7)] {
             let a = handles[start], b = handles[end]
             let dx = b.x - a.x, dy = b.y - a.y

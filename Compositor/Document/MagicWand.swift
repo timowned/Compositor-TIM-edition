@@ -125,8 +125,12 @@ extension EditorSession {
     /// What selection-from-image tools read, at document size: every visible layer as shown on the canvas,
     /// or just the active layer's own pixels (without its mask, as Cmd-click selection reads them).
     /// A folder or blank layer reads as transparent.
-    func selectionSample(_ document: CanvasDocument, sampleAllLayers: Bool) -> CGImage? {
-        guard let context = try? BrushRaster.context(width: document.width, height: document.height, mask: false) else { return nil }
+    func selectionSample(_ document: CanvasDocument, sampleAllLayers: Bool, maxDimension: Int? = nil) -> CGImage? {
+        let scale = maxDimension.map { min(1, CGFloat($0) / max(document.size.width, document.size.height)) } ?? 1
+        let width = max(1, Int((document.size.width * scale).rounded()))
+        let height = max(1, Int((document.size.height * scale).rounded()))
+        guard let context = try? BrushRaster.context(width: width, height: height, mask: false) else { return nil }
+        context.scaleBy(x: CGFloat(width) / document.size.width, y: CGFloat(height) / document.size.height)
         if sampleAllLayers {
             drawLiveComposite(document, in: context)
         } else if let layer = activeLayer, !layer.isGroup, let image = layer.asset?.image {

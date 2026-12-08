@@ -4,14 +4,18 @@ struct LayersPanel: View {
     @Bindable var session: EditorSession
     /// Dragging the panel's left edge sets it, within `widths`.
     var width: CGFloat = 261
+    var showsHeader = true
+    var showsFooter = true
     /// No narrower than the footer: its icons can't shrink, and a footer wider than the panel pushed everything in
     /// it out past both edges, over the edge that resizes it.
     static let widths: ClosedRange<Double> = 261...372
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LayersHeader(session: session)
-            Divider()
+            if showsHeader {
+                LayersHeader(session: session)
+                Divider()
+            }
             LayerAppearanceControls(session: session, layerID: session.activeLayerID).id(session.activeLayerID)
             Divider()
             if let layers = session.document?.layers, !layers.isEmpty {
@@ -31,14 +35,14 @@ struct LayersPanel: View {
                     Text(session.document == nil ? "Create a canvas or import a file." : "Import a file or add a blank layer.")
                 }
             }
-            Divider()
-            LayersFooter(session: session)
+            if showsFooter {
+                Divider()
+                LayersFooter(session: session)
+            }
 
         }
         .frame(width: width)
-        .task(id: session.adjustmentEditingID) {
-            if let id = session.adjustmentEditingID { await session.beginAdjustmentEditing(id) }
-        }
+
     }
 }
 
@@ -71,7 +75,7 @@ struct LayersFooter: View {
     let session: EditorSession
 
     var body: some View {
-        // No spacing: each button's hit area supplies it (8 pt either side makes the 16 pt gap).
+        // The hit areas supply spacing, keeping all eight controls inside the narrowest panel.
         HStack(spacing: 0) {
             Button { session.addBlankLayer() } label: { FooterIcon(systemName: "plus.square") }
                 .help("New blank layer (⇧⌘N)").accessibilityLabel("New blank layer")
@@ -79,6 +83,13 @@ struct LayersFooter: View {
             Button { session.groupSelectedLayers() } label: { FooterIcon(systemName: "folder.badge.plus") }
                 .help("Group selected layers (⌘G)").accessibilityLabel("New folder").disabled(!session.layersLookEditable)
             LayerMaskMenu(session: session)
+            Button {
+                if let id = session.activeLayerID { session.toggleClippingMask(id) }
+            } label: { FooterIcon(systemName: "arrow.turn.down.right") }
+                .help(session.activeLayer?.maskSourceID == nil ? "Create clipping mask" : "Release clipping mask")
+                .accessibilityLabel(session.activeLayer?.maskSourceID == nil ? "Create clipping mask" : "Release clipping mask")
+                .accessibilityIdentifier("toggleClippingMask")
+                .disabled(session.activeLayerID.map { !session.canToggleClippingMask($0) } ?? true)
             // Two menus, as the menu bar has: the Image menu's adjustments, then the Filter menu's filters.
             FooterMenu(systemName: "circle.lefthalf.filled", items: AdjustmentKind.imageAdjustments.map { kind in
                 (kind.rawValue, { session.addAdjustment(kind) })
@@ -103,7 +114,7 @@ struct LayersFooter: View {
                 .disabled(!session.layersLookEditable || session.activeLayer == nil)
         }
         .buttonStyle(.plain).foregroundStyle(.secondary)
-        .padding(.horizontal, 8).padding(.vertical, 4) // Plus the hit areas' 8 and 12: the original 16.
+        .padding(.horizontal, 6).padding(.vertical, 4)
     }
 }
 
@@ -218,11 +229,11 @@ struct FooterIcon: View {
 
 extension View {
     /// Makes a small footer icon easier to click. The padding is the clickable area, so the
-    /// footer's own spacing is reduced to match and every icon keeps its old position.
+    /// footer's own spacing leaves room for all eight controls at the minimum panel width.
     /// (Negative padding to hand the space back does not work: the button then only answers
     /// clicks inside its shrunken frame.)
     func footerHitArea() -> some View {
-        padding(.horizontal, 8).padding(.vertical, 12)
+        padding(.horizontal, 5).padding(.vertical, 12)
             .contentShape(Rectangle())
     }
 }

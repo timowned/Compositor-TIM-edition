@@ -42,7 +42,8 @@ struct BrushIntersectionTests {
             try trace(crossing, [CGPoint(x: 400, y: 100), CGPoint(x: 400, y: 700), CGPoint(x: 700, y: 700),
                                  CGPoint(x: 700, y: 400), CGPoint(x: 100, y: 400)])
             let v = try raster(vertical), h = try raster(horizontal), c = try raster(crossing)
-            for offset in [45, 48, 51] {
+            // Sample the partially covered band, where the two passes visibly build up.
+            for offset in [33, 36, 39] {
                 let a = alpha(v, 400 + offset, 400 + offset), b = alpha(h, 400 + offset, 400 + offset)
                 let actual = alpha(c, 400 + offset, 400 + offset)
                 let expected = 255 - (255 - a) * (255 - b) / 255

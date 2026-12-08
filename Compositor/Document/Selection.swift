@@ -204,11 +204,11 @@ nonisolated struct SelectionClip: @unchecked Sendable {
     }
 }
 
-/// The Magic tool's modes: Wand selects pixels of a similar color, Object traces the outline of
-/// whatever the click lands on. Tab switches between them, as with the Brush's Paint and Erase.
+/// The Magic tool's click and brush selection modes. Tab cycles through them.
 nonisolated enum WandMode: String, CaseIterable, Sendable {
     case wand = "Wand"
     case object = "Object"
+    case quick = "Quick Selection"
 }
 
 nonisolated enum LassoKind: String, CaseIterable, Sendable {
@@ -296,17 +296,20 @@ extension EditorSession {
 
     /// Shift adds, Option (with or without Shift) subtracts; otherwise the options-bar mode.
     func selectionMode(shift: Bool, option: Bool) -> SelectionMode {
-        option ? .subtract : shift ? .add : selectionModeChoice
+        option ? .subtract : shift ? .add : (isQuickSelection ? quickSelectionModeChoice : selectionModeChoice)
     }
 
     /// The mode the cursor advertises: an outline in progress keeps its starting mode,
     /// otherwise the currently held modifiers or the options-bar choice.
     func lassoCursorMode(shift: Bool, option: Bool) -> SelectionMode {
-        lassoDraft?.mode ?? selectionMode(shift: shift, option: option)
+        quickSelectionStroke?.mode ?? lassoDraft?.mode ?? selectionMode(shift: shift, option: option)
     }
 
     /// What the options bar highlights: the same rule, using the tracked held keys.
-    var displayedSelectionMode: SelectionMode { lassoDraft?.mode ?? heldSelectionMode ?? selectionModeChoice }
+    var displayedSelectionMode: SelectionMode {
+        quickSelectionStroke?.mode ?? lassoDraft?.mode ?? heldSelectionMode
+            ?? (isQuickSelection ? quickSelectionModeChoice : selectionModeChoice)
+    }
 
     func updateHeldSelectionKeys(shift: Bool, option: Bool) {
         let held: SelectionMode? = option ? .subtract : shift ? .add : nil
@@ -371,7 +374,7 @@ extension EditorSession {
         marqueeKind = marqueeKind == .rectangle ? .ellipse : .rectangle
     }
 
-    /// W picks the Magic tool; Tab switches its Wand and Object modes.
+    /// W picks the Magic tool; Tab cycles its selection modes.
     func pressWandKey() {
         selectTool(.wand)
     }

@@ -39,7 +39,27 @@ nonisolated final class LiveMaskRenderer {
         return (w, h)
     }
     private func adjust(_ id: UUID, in context: CGContext) {
-        guard let settings = adjustment(id), let original = context.makeImage() else { return }
+        guard let settings = adjustment(id) else { return }
+        if settings.kind == .colorFill {
+            let color = settings.colorFill
+            func paint(in target: CGContext) {
+                target.saveGState()
+                adjustmentClip(id, target)
+                target.setAlpha(adjustmentOpacity(id))
+                target.setFillColor(CGColor(srgbRed: color.red, green: color.green, blue: color.blue, alpha: 1))
+                target.fill(bounds)
+                target.restoreGState()
+            }
+            let mode = blendMode(id)
+            if !SeparableBlend.draw(mode, in: context, body: { paint(in: $0) }) {
+                context.saveGState()
+                context.setBlendMode(mode.cgMode)
+                paint(in: context)
+                context.restoreGState()
+            }
+            return
+        }
+        guard let original = context.makeImage() else { return }
         let region = adjustmentRegion?(bounds) ?? bounds, scale = adjustmentScale
         let deep = sixteenBit && original.bitsPerComponent == 16
         guard var adjusted = try? deep ? settings.applySixteenBit(original, region: region, scale: scale, document: adjustmentDocument)

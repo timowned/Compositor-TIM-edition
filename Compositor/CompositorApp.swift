@@ -5,11 +5,20 @@ import Sparkle
 @main
 struct CompositorApp: App {
     @NSApplicationDelegateAdaptor(CompositorApplicationDelegate.self) private var applicationDelegate
+    @AppStorage("autosaveOnExit") private var autosaveOnExit = true
     @AppStorage("navigator.visible") private var showsNavigator = false
+    @AppStorage("adjustments.visible") private var showsAdjustments = true
     private var session: EditorSession { applicationDelegate.session }
     private func filterMenuItem(_ kind: FilterKind) -> some View {
-        Button("\(kind.rawValue)…") { session.beginFilter(kind) }
-            .disabled(!(kind == .vignette ? session.canVignette : session.canAdjustColors) || session.hueSaturation != nil)
+        let smartKind = SmartFilter.supportedKinds.first { $0.filterKind == kind }
+        let addsSmartFilter = smartKind != nil && !session.isMaskSelected && session.activeLayer?.adjustment == nil
+        let canPerform = addsSmartFilter ? smartKind.map { session.canAddSmartFilter($0) } == true
+            : (kind == .vignette ? session.canVignette : session.canAdjustColors) && session.hueSaturation == nil
+        return Button("\(kind.rawValue)…") {
+            if addsSmartFilter, let smartKind { session.addSmartFilter(smartKind) }
+            else { session.beginFilter(kind) }
+        }
+        .disabled(!canPerform)
     }
     var body: some Scene {
         Window("Compositor", id: "editor") {
@@ -27,6 +36,12 @@ struct CompositorApp: App {
             // The project's name is already on its tab, so the toolbar doesn't repeat it as a window title.
             .windowToolbarStyle(.unifiedCompact(showsTitle: false))
             .commands {
+                CommandGroup(after: .appSettings) {
+                    Toggle("Autosave on Exit", isOn: $autosaveOnExit)
+                    Button("Autosave Folder…") {
+                        Task { _ = await ProjectAutosave.shared.directory(window: NSApp.keyWindow, forcePicker: true) }
+                    }
+                }
                 CommandGroup(replacing: .undoRedo) {
                     // Dialog text fields keep native text undo; document history
                     // is unavailable while an import or modal edit is active.
@@ -68,6 +83,10 @@ struct CompositorApp: App {
                         Task { await applicationDelegate.projects.open() }
                     }
                         .configuredKeyboardShortcut("o").disabled(!applicationDelegate.projects.canStart)
+                    Button("Open from Clipboard") {
+                        applicationDelegate.showEditor?()
+                        Task { await applicationDelegate.workspace.openFromClipboard() }
+                    }.disabled(!applicationDelegate.workspace.canOpenFromClipboard)
                     Menu("Open Recent") {
                         ForEach(RecentProjects.shared.urls, id: \.self) { url in
                             Button(url.deletingPathExtension().lastPathComponent) {
@@ -102,6 +121,11 @@ struct CompositorApp: App {
                         .configuredKeyboardShortcut("w", modifiers: [.command, .option, .shift])
                         .disabled(session.document == nil || !applicationDelegate.projects.canStart)
                     Divider()
+                    Button("Copy PNG") { Task { await session.copyCanvas(.png) } }
+                        .disabled(!session.canCopyCanvas || applicationDelegate.workspace.isManaging)
+                    Button("Copy JPEG") { Task { await session.copyCanvas(.jpeg) } }
+                        .disabled(!session.canCopyCanvas || applicationDelegate.workspace.isManaging)
+                    Divider()
                     Button("Close Project") {
                         if let window = applicationDelegate.projects.window {
                             Task { await applicationDelegate.projects.close(window) }
@@ -115,6 +139,7 @@ struct CompositorApp: App {
                     }
                     CommandGroup(after: .toolbar) {
                         Button("Search Commands…") {
+                            applicationDelegate.workspace.refreshClipboardAvailability()
                             CommandPaletteController.shared.toggle(session: session, over: applicationDelegate.projects.window)
                         }
                         .configuredKeyboardShortcut("f", modifiers: [.command])
@@ -142,6 +167,7 @@ struct CompositorApp: App {
                             if let preview = session.previewZoom { preview(.zoomOut) } else { session.zoomKeyboard(by: -1) }
                         }
                             .configuredKeyboardShortcut("-").disabled(session.document == nil)
+                        Toggle("Adjustments", isOn: $showsAdjustments)
                         Toggle("Navigator (300% and above)", isOn: $showsNavigator)
                         Toggle("Pixel Grid (800% and above)", isOn: Binding(get: { session.showsPixelGrid },
                                                                               set: { session.showsPixelGrid = $0 }))
@@ -314,14 +340,14 @@ struct CompositorApp: App {
                 }
                 CommandMenu("Image") {
                     Button("Curves…") { session.beginFilter(.curves) }
-                        .configuredKeyboardShortcut("m").disabled(!session.canAdjustColors || session.hueSaturation != nil)
+                        .configuredKeyboardShortcut("m").disabled(!session.canBeginDockedAdjustment(.curves))
                     Button("Levels…") { session.beginLevels() }
-                        .configuredKeyboardShortcut("l").disabled(!session.canAdjustColors || session.hueSaturation != nil)
+                        .configuredKeyboardShortcut("l").disabled(!session.canBeginLevels)
                     Button("Hue/Saturation…") { session.beginHueSaturation() }
-                        .configuredKeyboardShortcut("u").disabled(!session.canAdjustColors)
+                        .configuredKeyboardShortcut("u").disabled(!session.canBeginHueSaturation)
                     ForEach([FilterKind.blackWhite, .colorBalance, .exposure, .gradientMap, .grain], id: \.self) { kind in
                         Button("\(kind.rawValue)…") { session.beginFilter(kind) }
-                            .disabled(!session.canAdjustColors || session.hueSaturation != nil)
+                            .disabled(!session.canBeginDockedAdjustment(kind))
                     }
                     Button(session.isMaskSelected ? "Invert Mask" : "Invert") { Task { await session.invertPixels() } }
                         .configuredKeyboardShortcut("i")
@@ -354,9 +380,12 @@ struct CompositorApp: App {
                         // ⌃⌘F, as in Photoshop; ⌘F is the command palette.
                         .configuredKeyboardShortcut("f", modifiers: [.command, .control]).disabled(!session.canRepeatLastFilter)
                     Divider()
+                    Button("Color Fill…") { session.addAdjustment(.colorFill) }
+                        .disabled(!(session.canEditLayers || (session.dockedAdjustmentTitle != nil && session.canNavigateLayers)))
+                    Divider()
                     // Those that can also be adjustment layers, in that menu's order, then the rest.
                     let layered = AdjustmentKind.filters.compactMap(\.filterKind)
-                    let others = FilterKind.allCases.filter { $0 != .contentAwareFill && !$0.isImageAdjustment && !layered.contains($0) }
+                    let others = FilterKind.allCases.filter { $0 != .contentAwareFill && $0 != .cameraRaw && !$0.isImageAdjustment && !layered.contains($0) }
                     ForEach(layered, id: \.self) { filterMenuItem($0) }
                     Divider()
                     ForEach(others, id: \.self) { filterMenuItem($0) }
@@ -372,9 +401,11 @@ struct CompositorApp: App {
                             Button(kind.rawValue + "…") { session.addAdjustment(kind) }
                         }
                     }.disabled(!session.canEditLayers || session.document == nil)
+                    Button("Create Smart Filter") { session.createSmartFilter() }
+                        .disabled(!session.canCreateSmartFilter)
                     Button("Edit Adjustment…") {
-                        session.adjustmentEditingID = session.activeLayerID
-                    }.disabled(!session.canEditLayers || session.activeLayer?.adjustment == nil)
+                        if let id = session.activeLayerID { session.requestAdjustmentEditing(id) }
+                    }.disabled(!session.canNavigateLayers || session.activeLayer?.adjustment?.kind.isEditable != true)
                     Divider()
                     Button(session.canTransformSelection ? "Transform Selection" : "Transform Layer") { session.transformCommand() }
                         .configuredKeyboardShortcut("t").disabled(!session.canTransform && !session.canTransformSelection)

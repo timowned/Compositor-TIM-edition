@@ -145,10 +145,10 @@ struct BrushTests {
         session.beginBrush(at: CGPoint(x: 40, y: 40))
         let live = try preview(try #require(session.brushStroke), canvas: session.document!.size)
         #expect(try pixel(live, x: 40, y: 40)[3] > 230)
-        // 0% hardness feathers along a Gaussian across the whole radius: about half
-        // strength at half radius, faint near the rim, nothing beyond it.
+        // At 0% hardness, the Gaussian decays three times as fast as the old tip.
+        // Halfway out, this dab is roughly 13% opaque.
         let half = try pixel(live, x: 50, y: 40)[3]
-        #expect(half > 95 && half < 140)
+        #expect(half > 22 && half < 45)
         #expect(try pixel(live, x: 57, y: 40)[3] < 40)
         #expect(try pixel(live, x: 64, y: 40)[3] == 0)
         session.cancelBrush()

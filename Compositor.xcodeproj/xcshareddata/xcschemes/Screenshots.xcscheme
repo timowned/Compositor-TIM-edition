@@ -66,6 +66,12 @@
                <Test
                   Identifier = "ScreenshotTests">
                </Test>
+               <Test
+                  Identifier = "ToolbarHoverTests">
+               </Test>
+               <Test
+                  Identifier = "FileClipboardUITests">
+               </Test>
             </SelectedTests>
          </TestableReference>
       </Testables>

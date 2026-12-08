@@ -8,6 +8,7 @@ final class ProjectController {
     weak var window: NSWindow?
     weak var workspace: ProjectWorkspace?
     private var saveGeneration = 0
+    var autosave = ProjectAutosave.shared
     /// Keeps the document in step with its package when something else writes it. See ProjectController+ExternalChanges.
     let externalChanges = ExternalChangeState()
     var canStart: Bool {
@@ -18,7 +19,8 @@ final class ProjectController {
         session.exportsLayers = { [weak self] in await self?.exportLayers() }
     }
 
-    private func begin() -> Bool {
+    private func begin() async -> Bool {
+        guard await session.flushDockedAdjustment() else { return false }
         guard session.canStartProjectOperation else { return false }
         session.cancelCrop()
         session.commitTransform()
@@ -31,7 +33,7 @@ final class ProjectController {
         guard session.document != nil else { return false }
         // Another save still writing finishes first; then this one saves whatever has changed since.
         await finishWriting()
-        guard begin() else { return false }
+        guard await begin() else { return false }
         let prepared = await prepareSave(asNew: asNew)
         // Only the snapshot (and the Save panel) holds the tools. The document is captured, so editing can go on
         // while the package is written in the background, as in Photoshop.
@@ -46,7 +48,7 @@ final class ProjectController {
 
     /// File › Export PNG…: the flattened canvas, lossless, straight to a save panel.
     func exportPNG() async {
-        guard session.document != nil, begin() else { return }
+        guard session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         guard let snapshot = session.projectSnapshot() else { return }
         guard let url = await savePanel(for: .png) else { return }
@@ -59,7 +61,7 @@ final class ProjectController {
     /// The layer list's Export Layers as PNGs…: each selected layer on its own, trimmed to its pixels and named after it.
     /// One layer goes to a save panel; several to a folder, replacing files of the same names there once asked.
     func exportLayers() async {
-        guard session.document != nil, begin() else { return }
+        guard session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         guard let snapshot = session.projectSnapshot() else { return }
         let selected = session.selectedLayerIDs.isEmpty ? Set(session.activeLayerID.map { [$0] } ?? []) : session.selectedLayerIDs
@@ -141,7 +143,7 @@ final class ProjectController {
     /// File › Export As…: still images or animation timelines, sized and previewed first. Export JPEG…
     /// opens it on JPEG.
     func exportAs(start: ExportFormat? = nil) async {
-        guard let window, session.document != nil, begin() else { return }
+        guard let window, session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         guard let snapshot = session.projectSnapshot() else { return }
         do {
@@ -194,7 +196,8 @@ final class ProjectController {
         return response == .OK ? panel.url : nil
     }
     func canvasSize() async {
-        guard let window, let document = session.document, begin() else { return }
+        guard await session.prepareForAdjustmentNavigation() else { return }
+        guard let window, let document = session.document, await begin() else { return }
         defer { session.isProjectBusy = false }
         let options: CanvasSizeOptions? = await withCheckedContinuation { continuation in
             let sheet = NSWindow()
@@ -216,7 +219,8 @@ final class ProjectController {
     }
 
     func imageSize() async {
-        guard let window, let document = session.document, begin() else { return }
+        guard await session.prepareForAdjustmentNavigation() else { return }
+        guard let window, let document = session.document, await begin() else { return }
         defer { session.isProjectBusy = false }
         let options: ImageSizeOptions? = await withCheckedContinuation { continuation in
             let sheet = NSWindow()
@@ -238,7 +242,8 @@ final class ProjectController {
     }
 
     func trim() async {
-        guard let window, session.document != nil, begin() else { return }
+        guard await session.prepareForAdjustmentNavigation() else { return }
+        guard let window, session.document != nil, await begin() else { return }
         defer { session.isProjectBusy = false }
         let options: TrimOptions? = await withCheckedContinuation { continuation in
             let sheet = NSWindow()
@@ -297,6 +302,7 @@ final class ProjectController {
 
     /// The document as it is now, and where it goes: asks with the Save panel when it has no file yet (or Save As).
     private func prepareSave(asNew: Bool) async -> (snapshot: ProjectSnapshot, destination: URL, revision: UUID)? {
+        session.separateDockedAdjustmentUndoStep()
         let revision = session.history.currentRevision
         guard let snapshot = session.projectSnapshot() else { return nil }
         var destination = asNew ? nil : session.projectURL
@@ -318,7 +324,7 @@ final class ProjectController {
     }
 
     /// Writes a captured document in the background. Only that captured version counts as saved.
-    private func write(_ snapshot: ProjectSnapshot, to destination: URL, revision: UUID) async -> Bool {
+    private func write(_ snapshot: ProjectSnapshot, to destination: URL, revision: UUID, reportError: Bool = true) async -> Bool {
         let task = Task { @MainActor [self] () -> Bool in
             let scoped = destination.startAccessingSecurityScopedResource()
             defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
@@ -328,6 +334,10 @@ final class ProjectController {
             do {
                 let quickLook = await ImageExporter.shared.quickLookImages(snapshot)
                 try await ProjectStore.shared.save(snapshot, to: destination, quickLook: quickLook)
+                if let quickLook {
+                    let badge = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+                    ProjectFinderIcon.update(at: destination, preview: quickLook.preview, badge: badge)
+                }
                 session.projectURL = destination
                 session.history.markSaved(revision)
                 saveGeneration += 1
@@ -336,7 +346,7 @@ final class ProjectController {
                 watchProject(at: destination)
                 return true
             } catch {
-                await showError("Couldn’t save the project", error: error)
+                if reportError { await showError("Couldn’t save the project", error: error) }
                 return false
             }
         }
@@ -349,7 +359,7 @@ final class ProjectController {
     @discardableResult
     func open(_ suppliedURL: URL? = nil) async -> Bool {
         if let workspace { return await workspace.open(suppliedURL) }
-        guard begin() else { return false }
+        guard await begin() else { return false }
         defer { session.isProjectBusy = false }
         var source = suppliedURL
         if source == nil {
@@ -397,7 +407,7 @@ final class ProjectController {
 
     func newCanvas() async {
         if let workspace { workspace.newCanvas(); return }
-        guard begin() else { return }
+        guard await begin() else { return }
         let proceed = await confirmReplacement()
         session.isProjectBusy = false
         if proceed { session.clearProject(); stopWatchingProject() }
@@ -407,7 +417,7 @@ final class ProjectController {
         if let workspace, let tab = workspace.tabs.first(where: { $0.controller === self }) {
             await workspace.close(tab.id); return
         }
-        guard begin() else { return }
+        guard await begin() else { return }
         let proceed = await confirmReplacement()
         session.isProjectBusy = false
         if proceed {
@@ -418,9 +428,62 @@ final class ProjectController {
     }
 
     func confirmQuit() async -> Bool {
-        guard begin() else { return false }
+        await finishWriting()
+        guard await begin() else { return false }
         defer { session.isProjectBusy = false }
+        if autosave.enabled { return await autosaveBeforeClosing() }
         return await confirmReplacement()
+    }
+
+    /// The closing transaction holds editing until the captured revision is safely on disk.
+    private func autosaveBeforeClosing() async -> Bool {
+        guard session.document != nil, session.isModified else { return true }
+        session.separateDockedAdjustmentUndoStep()
+        guard let snapshot = session.projectSnapshot() else { return false }
+        let revision = session.history.currentRevision
+        if let url = session.projectURL {
+            let root = autosave.restoredDirectory()
+            let scoped = root?.startAccessingSecurityScopedResource() == true
+            defer { if scoped { root?.stopAccessingSecurityScopedResource() } }
+            if await write(snapshot, to: url, revision: revision, reportError: false) { return true }
+        } else if let root = await autosave.directory(window: window) {
+            let scoped = root.startAccessingSecurityScopedResource()
+            defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+            do {
+                let folder = root.lastPathComponent == "Compositor" ? root : root.appendingPathComponent("Compositor", isDirectory: true)
+                let name = workspace?.tabs.first(where: { $0.controller === self })?.defaultName ?? "Untitled"
+                let url = try autosave.reserve(in: folder, name: name)
+                defer { autosave.releaseReservation(url) }
+                if await write(snapshot, to: url, revision: revision, reportError: false) { return true }
+            } catch { /* A failed grant or write falls through to container recovery. */ }
+        }
+        do {
+            let name = session.projectURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
+            let url = try autosave.reserve(in: autosave.recoveryDirectory, name: name)
+            defer { autosave.releaseReservation(url) }
+            guard await write(snapshot, to: url, revision: revision, reportError: false) else {
+                await autosaveError(CocoaError(.fileWriteUnknown))
+                return false
+            }
+            if let notify = autosave.notifyRecovery { await notify(url) }
+            else {
+                let alert = NSAlert()
+                alert.messageText = "Saved a recovery copy"
+                alert.informativeText = "The original location was unavailable. Your complete project is saved at \(url.path). You can reopen it from File → Open Recent and use Save As to move it."
+                alert.addButton(withTitle: "Continue")
+                alert.addButton(withTitle: "Show in Finder")
+                if await show(alert) == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            return true
+        } catch {
+            await autosaveError(error)
+            return false
+        }
+    }
+
+    private func autosaveError(_ error: Error) async {
+        if let notify = autosave.notifyFailure { await notify(error) }
+        else { await showError("Autosave failed. Your project is still open. Use Save As to choose another location.", error: error) }
     }
 
     private func confirmReplacement() async -> Bool {

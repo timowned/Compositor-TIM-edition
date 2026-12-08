@@ -59,6 +59,8 @@ struct NewCanvasSheet: View {
     let session: EditorSession
     var onCreate: ((Int, Int, Double, CGColor?) -> Void)? = nil
     var onOpen: (() -> Void)? = nil
+    var onOpenFromClipboard: (() -> Void)? = nil
+    var canOpenFromClipboard = false
     @State private var width = "1920"
     @State private var height = "1080"
     /// Always starting from the common case: remembered print settings turned the default 1920 × 1080 into inches,
@@ -154,6 +156,11 @@ struct NewCanvasSheet: View {
             HStack(spacing: 10) {
                 Button("Open project") { onOpen?() }.buttonStyle(.bordered)
                 Button("Import") { session.showsImporter = true }.buttonStyle(.bordered)
+                Button("Open from Clipboard") { onOpenFromClipboard?() }
+                    .buttonStyle(.bordered)
+                    .disabled(!canOpenFromClipboard || onOpenFromClipboard == nil)
+                    .help("Open the clipboard image in a new project tab")
+                    .accessibilityIdentifier("openFromClipboard")
                 Spacer()
                 Button("Create canvas") {
                     guard let w = pixelWidth, let h = pixelHeight else { return }
@@ -164,7 +171,7 @@ struct NewCanvasSheet: View {
                 .disabled(!valid).accessibilityIdentifier("createCanvas")
             }
         }
-        .padding(28).frame(maxWidth: 500)
+        .padding(28).frame(maxWidth: 600)
         .disabled(session.isImporting || session.showsBusy)
         .onAppear {
             if !suggestedClipboardSize {

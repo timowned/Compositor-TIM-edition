@@ -47,7 +47,7 @@ import Testing
         let original = session.activeLayer?.asset?.image
         for open in [{ session.beginFilter(.gaussianBlur) }, { session.beginHueSaturation() }, { session.beginLevels() }] {
             open()
-            #expect(!workspace.canSwitch)
+            #expect(workspace.canSwitch == (session.dockedAdjustmentTitle != nil))
             await workspace.settlePendingEdits()
             #expect(workspace.canSwitch)
             #expect(session.activeLayer?.asset?.image === original)

@@ -155,7 +155,7 @@ import Testing
 
     // Invert has no settings and so no editor; it is covered on its own.
     @Test(arguments: AdjustmentKind.allCases.filter(\.isEditable))
-    func sharedEditorsKeepPixelsDynamicAndSupportCancel(_ kind: AdjustmentKind) async throws {
+    func sharedEditorsKeepPixelsDynamicAndPersistDockedChanges(_ kind: AdjustmentKind) async throws {
         let fixtures = AdjustmentLayerTests()
         let session = EditorSession()
         session.createDocument(width: 2, height: 2)
@@ -171,6 +171,14 @@ import Testing
         #expect(!session.showsBusy)
         switch kind {
         case .invert: return   // filtered out above: no editor to share
+        case .cameraRaw:
+            var settings = try #require(session.filterEdit).settings
+            settings.cameraRaw.exposure = 1
+            session.updateFilter(settings, preview: true)
+            await session.commitFilter()
+        case .colorFill:
+            session.setColorFill(.white, layerID: id, documentID: session.document?.id)
+            _ = session.finishAdjustmentEditing(commit: true)
         case .levels:
             let edit = try #require(session.levels)
             await edit.histogramTask?.value
@@ -181,7 +189,7 @@ import Testing
             session.updateLevels(settings, preview: true)
             #expect(session.activeLayer?.adjustment?.levels == settings)
             session.updateLevels(settings, preview: false)
-            #expect(session.activeLayer?.adjustment == LayerAdjustment(kind: kind))
+            #expect(session.activeLayer?.adjustment?.levels == settings)
             await session.commitLevels()
         case .curves:
             var settings = try #require(session.filterEdit).settings
@@ -250,6 +258,14 @@ import Testing
         await session.beginAdjustmentEditing(id)
         switch kind {
         case .invert: return   // filtered out above: nothing to reopen
+        case .cameraRaw:
+            #expect(session.filterEdit?.settings.cameraRaw == saved.cameraRaw)
+            session.updateFilter(FilterSettings(), preview: true)
+            session.cancelFilter()
+        case .colorFill:
+            #expect(session.adjustmentOriginal?.colorFill == saved.colorFill)
+            session.setColorFill(.black, layerID: id, documentID: session.document?.id)
+            _ = session.finishAdjustmentEditing(commit: true)
         case .levels:
             #expect(session.levels?.settings == saved.levels)
             session.updateLevels(LevelsSettings(), preview: true)
@@ -284,6 +300,11 @@ import Testing
             session.updateHueSaturation(HueSaturationSettings(), preview: true)
             session.cancelHueSaturation()
         }
+        let persistent = kind == .cameraRaw || kind == .colorFill || kind == .levels || kind == .hsv || kind.filterKind?.isStandardAdjustment == true
+        if persistent {
+            #expect(session.activeLayer?.adjustment != saved)
+            session.undo()
+        }
         #expect(session.activeLayer?.adjustment == saved)
         #expect(session.adjustmentEditingID == nil)
         session.undo()
@@ -297,5 +318,349 @@ import Testing
         let decoded = try JSONDecoder().decode(LayerAdjustment.self, from: data)
         #expect(decoded.hsvSettings == nil)
         #expect(decoded.resolvedHSV.hue == 120)
+    }
+}
+
+@MainActor struct DockedAdjustmentLifecycleTests {
+    @Test func dockedEditorsAllowLayerNavigationButKeepMutationsBlocked() throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.beginLevels()
+        #expect(session.layersLookEditable)
+        #expect(!session.canEditLayers)
+    }
+
+    @Test func replacingDocumentInvalidatesAdjustmentSamplingEvenWithSameLayerID() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.addAdjustment(.curves)
+        let id = try #require(session.adjustmentEditingID)
+        let sampling = Task { await session.beginAdjustmentEditing(id) }
+        await Task.yield()
+        let oldLayers = try #require(session.document).layers
+        session.document = CanvasDocument(width: 2, height: 2, layers: oldLayers)
+        await sampling.value
+        #expect(session.adjustmentEditingID == nil)
+        #expect(session.adjustmentOriginal == nil)
+        #expect(session.filterEdit == nil)
+    }
+}
+
+extension DockedAdjustmentLifecycleTests {
+    @Test(arguments: PendingAdjustmentResolution.allCases)
+    func rasterChangesPersistRegardlessOfLegacyResolution(_ resolution: PendingAdjustmentResolution) async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        let original = try AdjustmentLayerTests().image(.white)
+        session.insert(original)
+        let before = session.history.undoCount
+        session.beginLevels()
+        var settings = LevelsSettings()
+        settings.ranges[0].outputWhite = 0
+        session.updateLevels(settings, preview: false)
+        #expect(await session.flushDockedAdjustment())
+        #expect(try AdjustmentLayerTests().pixels(#require(session.activeLayer?.asset?.image)).first == 0)
+        #expect(session.history.undoCount == before + 1)
+        let resolved = await session.resolveDockedAdjustment(resolution)
+        #expect(resolved == (resolution != .cancel))
+        if resolution == .cancel { await session.commitLevels() }
+        #expect(session.levels == nil)
+        session.undo()
+        #expect(session.activeLayer?.asset?.image === original.image)
+        session.redo()
+        #expect(try AdjustmentLayerTests().pixels(#require(session.activeLayer?.asset?.image)).first == 0)
+    }
+
+    @Test(arguments: PendingAdjustmentResolution.allCases)
+    func sameKindLayerTargetsResolveIndependentlyInsideGroups(_ resolution: PendingAdjustmentResolution) async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.addAdjustment(.exposure)
+        let firstID = try #require(session.adjustmentEditingID)
+        session.finishAdjustmentEditing(commit: false)
+        session.addAdjustment(.exposure)
+        let secondID = try #require(session.adjustmentEditingID)
+        session.finishAdjustmentEditing(commit: false)
+        let folder = ImageLayer(id: UUID(), asset: nil, name: "Nested", isVisible: true,
+                                transform: LayerTransform(origin: .zero, size: CGSize(width: 2, height: 2)), isGroup: true)
+        session.document?.layers.insert(folder, at: 0)
+        session.document?.layers[1].parentID = folder.id
+        session.document?.layers[2].parentID = folder.id
+        session.document?.layers[3].parentID = folder.id
+        var second = LayerAdjustment(kind: .exposure)
+        second.exposure.exposure = -1
+        session.updateAdjustment(secondID, value: second)
+        session.requestAdjustmentEditing(firstID)
+        await session.beginAdjustmentEditing(firstID)
+        var settings = try #require(session.filterEdit).settings
+        settings.exposure.exposure = 2
+        session.updateFilter(settings, preview: true)
+        let before = session.history.undoCount
+        let resolved = await session.resolveDockedAdjustment(resolution)
+        if resolution == .cancel {
+            #expect(!resolved)
+            #expect(session.adjustmentEditingID == firstID)
+            #expect(session.document?.layers.first(where: { $0.id == firstID })?.adjustment?.exposure.exposure == 2)
+            session.finishAdjustmentEditing(commit: false)
+            return
+        }
+        #expect(resolved)
+        session.requestAdjustmentEditing(secondID)
+        await session.beginAdjustmentEditing(secondID)
+        #expect(session.activeLayerID == secondID)
+        #expect(session.filterEdit?.settings.exposure.exposure == -1)
+        #expect(session.adjustmentOriginal?.exposure.exposure == -1)
+        #expect(session.document?.layers.first(where: { $0.id == firstID })?.adjustment?.exposure.exposure == 2)
+        session.finishAdjustmentEditing(commit: false)
+        #expect(session.history.undoCount == before)
+        if resolution != .cancel {
+            session.undo()
+            #expect(session.document?.layers.first(where: { $0.id == firstID })?.adjustment?.exposure.exposure == 0)
+            session.redo()
+            #expect(session.document?.layers.first(where: { $0.id == firstID })?.adjustment?.exposure.exposure == 2)
+        }
+        #expect(session.document?.layers.first(where: { $0.id == secondID })?.parentID == folder.id)
+    }
+
+    @Test(arguments: PendingAdjustmentResolution.allCases)
+    func loadingTargetCanBeResolvedBeforeProjectSwitchWithoutPublishingStaleSample(_ resolution: PendingAdjustmentResolution) async throws {
+        let workspace = ProjectWorkspace()
+        let first = workspace.current
+        first.session.createDocument(width: 2, height: 2)
+        first.session.insert(try AdjustmentLayerTests().image(.white))
+        let second = workspace.addTab(reuseEmpty: false)
+        second.session.createDocument(width: 3, height: 3)
+        workspace.select(first.id)
+        first.session.addAdjustment(.curves)
+        let id = try #require(first.session.adjustmentEditingID)
+        #expect(workspace.canSwitch)
+        let sampling = Task { await first.session.beginAdjustmentEditing(id) }
+        let resolved = await first.session.resolveDockedAdjustment(resolution)
+        if resolved { workspace.select(second.id) }
+        await sampling.value
+        if resolution == .cancel {
+            #expect(workspace.current === first)
+            #expect(first.session.adjustmentEditingID == id)
+            first.session.finishAdjustmentEditing(commit: false)
+        } else {
+            #expect(workspace.current === second)
+            #expect(first.session.filterEdit == nil)
+            #expect(first.session.adjustmentEditingID == nil)
+            #expect(first.session.adjustmentOriginal == nil)
+        }
+        #expect(second.session.document?.layers.isEmpty == true)
+        #expect(second.session.history.undoCount == 0)
+    }
+}
+
+extension DockedAdjustmentLifecycleTests {
+    @Test func reloadingSameProjectInvalidatesAnOutstandingSampler() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.addAdjustment(.levels)
+        let id = try #require(session.adjustmentEditingID)
+        let snapshot = try #require(session.projectSnapshot())
+        let sampling = Task { await session.beginAdjustmentEditing(id) }
+        await Task.yield()
+        session.installProject(snapshot, from: URL(fileURLWithPath: "/tmp/reloaded.comp"))
+        await sampling.value
+        #expect(session.document?.id == snapshot.manifest.documentID)
+        #expect(session.adjustmentEditingID == nil)
+        #expect(session.levels == nil)
+        #expect(session.adjustmentOriginal == nil)
+        #expect(session.history.undoCount == 0)
+    }
+
+    @Test func matchingImageCommandRevealsSameAdjustmentWithoutLosingPendingSettings() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.addAdjustment(.exposure)
+        let id = try #require(session.adjustmentEditingID)
+        await session.beginAdjustmentEditing(id)
+        var settings = try #require(session.filterEdit).settings
+        settings.exposure.exposure = 1.5
+        session.updateFilter(settings, preview: true)
+        let revision = session.dockedAdjustmentRevision
+        #expect(session.canBeginDockedAdjustment(.exposure))
+        #expect(!session.canBeginDockedAdjustment(.curves))
+        #expect(!session.canBeginLevels)
+        #expect(!session.canBeginHueSaturation)
+        session.beginFilter(.exposure)
+        #expect(session.dockedAdjustmentRevision > revision)
+        #expect(session.filterEdit?.settings.exposure.exposure == 1.5)
+        #expect(session.adjustmentEditingID == id)
+        #expect(session.document?.layers.count == 2)
+        session.finishAdjustmentEditing(commit: false)
+    }
+
+    @Test func reopeningHueAfterFinalizingDoesNotKeepThePreviousRenderTask() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.beginHueSaturation()
+        var first = HueSaturationSettings()
+        first.lightness = -100
+        session.updateHueSaturation(first, preview: true)
+        let cancelledTask = session.hueSaturationTask
+        #expect(await session.resolveDockedAdjustment(.discard))
+        session.beginHueSaturation()
+        var second = HueSaturationSettings()
+        second.lightness = 50
+        session.updateHueSaturation(second, preview: true)
+        let secondEdit = try #require(session.hueSaturation)
+        await cancelledTask?.value
+        await session.hueSaturationTask?.value
+        #expect(session.hueSaturation === secondEdit)
+        #expect(try AdjustmentLayerTests().pixels(#require(session.activeLayer?.asset?.image)).first == 128)
+        session.cancelHueSaturation()
+    }
+}
+
+extension DockedAdjustmentLifecycleTests {
+    @Test func liveLayerSettingsAreSavedAndUndoableBeforeNavigation() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.addAdjustment(.exposure)
+        let id = try #require(session.adjustmentEditingID)
+        await session.beginAdjustmentEditing(id)
+        let before = session.history.undoCount
+        var settings = try #require(session.filterEdit).settings
+        settings.exposure.exposure = -2
+        session.updateFilter(settings, preview: true)
+        #expect(session.projectSnapshot()?.manifest.layers.first(where: { $0.id == id })?.adjustment?.exposure.exposure == -2)
+        #expect(session.history.undoCount == before + 1)
+        #expect(session.isModified)
+        #expect(session.canUndo)
+        session.undo()
+        #expect(session.activeLayer?.adjustment?.exposure.exposure == 0)
+        session.redo()
+        #expect(session.activeLayer?.adjustment?.exposure.exposure == -2)
+    }
+
+    @Test func liveRasterLevelsAreSavedBeforeNavigationAndUseAbsoluteSettings() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        let original = try AdjustmentLayerTests().image(.white)
+        session.insert(original)
+        session.beginLevels()
+        var settings = LevelsSettings()
+        settings.ranges[0].outputWhite = 64
+        session.updateLevels(settings, preview: true)
+        await session.levels?.previewTask?.value
+        settings.ranges[0].outputWhite = 128
+        session.updateLevels(settings, preview: true)
+        await session.levels?.previewTask?.value
+        let id = try #require(session.activeLayerID)
+        let image = try #require(session.projectSnapshot()?.images[id]?.image)
+        #expect(try AdjustmentLayerTests().pixels(image).first == 128)
+        #expect(session.levels != nil)
+        #expect(session.canUndo)
+        session.undo()
+        #expect(session.activeLayer?.asset?.image === original.image)
+    }
+}
+
+extension DockedAdjustmentLifecycleTests {
+    @Test func resetIsImmediateAndUndoRestoresTheLastAppliedSettings() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        let original = try AdjustmentLayerTests().image(.white)
+        session.insert(original)
+        session.beginLevels()
+        var settings = LevelsSettings()
+        settings.ranges[0].outputWhite = 64
+        session.updateLevels(settings, preview: true)
+        #expect(await session.flushDockedAdjustment())
+        session.separateDockedAdjustmentUndoStep()
+        session.updateLevels(LevelsSettings(), preview: true)
+        #expect(await session.flushDockedAdjustment())
+        #expect(session.activeLayer?.asset?.image === original.image)
+        session.undo()
+        #expect(try AdjustmentLayerTests().pixels(#require(session.activeLayer?.asset?.image)).first == 64)
+    }
+
+    @Test func pendingRasterChangesFlushWithoutPromptAndCannotOverwriteUndo() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        let original = try AdjustmentLayerTests().image(.white)
+        session.insert(original)
+        session.beginHueSaturation()
+        session.updateHueSaturation(HueSaturationSettings(lightness: -100), preview: true)
+        let first = session.dockedAdjustmentRenderTask
+        session.updateHueSaturation(HueSaturationSettings(lightness: -50), preview: true)
+        #expect(!session.canUndo)
+        #expect(session.isModified)
+        #expect(await session.prepareForAdjustmentNavigation())
+        #expect(!session.adjustmentResolutionPresented)
+        #expect(try AdjustmentLayerTests().pixels(#require(session.activeLayer?.asset?.image)).first == 128)
+        session.undo()
+        await first?.value
+        #expect(session.activeLayer?.asset?.image === original.image)
+    }
+
+    @Test func replacedDocumentNeverReceivesAnOldRasterRender() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.beginLevels()
+        var settings = LevelsSettings()
+        settings.ranges[0].outputWhite = 0
+        session.updateLevels(settings, preview: true)
+        let task = session.dockedAdjustmentRenderTask
+        let oldLayers = try #require(session.document).layers
+        session.document = CanvasDocument(width: 2, height: 2, layers: oldLayers)
+        await task?.value
+        #expect(session.levels == nil)
+        #expect(try AdjustmentLayerTests().pixels(#require(session.activeLayer?.asset?.image)).first == 255)
+    }
+
+    @Test func failedRasterRenderBlocksFlushAndCanBeRetried() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        let original = try AdjustmentLayerTests().image(.white)
+        session.insert(original)
+        session.beginLevels()
+        let documentID = try #require(session.document?.id)
+        let layerID = try #require(session.activeLayerID)
+        session.queueDockedPixels(DockedPixelRender(documentID: documentID, layerID: layerID, name: "Levels", originalImage: original.image) {
+            throw ExportError.render
+        })
+        #expect(await !session.flushDockedAdjustment())
+        #expect(session.brushError != nil)
+        #expect(session.activeLayer?.asset?.image === original.image)
+        #expect(await !session.prepareForAdjustmentNavigation())
+        #expect(session.levels != nil)
+        var settings = LevelsSettings()
+        settings.ranges[0].outputWhite = 0
+        session.updateLevels(settings, preview: true)
+        #expect(await session.flushDockedAdjustment())
+        #expect(try AdjustmentLayerTests().pixels(#require(session.activeLayer?.asset?.image)).first == 0)
+    }
+
+    @Test func savedRevisionRemainsReachableWhenLaterSlidersMoveDuringWriting() async throws {
+        let session = EditorSession()
+        session.createDocument(width: 2, height: 2)
+        session.insert(try AdjustmentLayerTests().image(.white))
+        session.addAdjustment(.exposure)
+        let id = try #require(session.adjustmentEditingID)
+        await session.beginAdjustmentEditing(id)
+        var settings = try #require(session.filterEdit).settings
+        settings.exposure.exposure = -1
+        session.updateFilter(settings, preview: true)
+        session.separateDockedAdjustmentUndoStep()
+        let savedRevision = session.history.currentRevision
+        settings.exposure.exposure = -2
+        session.updateFilter(settings, preview: true)
+        session.history.markSaved(savedRevision)
+        #expect(session.isModified)
+        session.undo()
+        #expect(session.activeLayer?.adjustment?.exposure.exposure == -1)
+        #expect(!session.isModified)
     }
 }

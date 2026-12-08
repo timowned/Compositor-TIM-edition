@@ -45,6 +45,63 @@ struct TransformPressTests {
 
     private func near(_ a: CGPoint, _ b: CGPoint) -> Bool { abs(a.x - b.x) < 0.5 && abs(a.y - b.y) < 0.5 }
 
+    @Test(arguments: [0, 1, 2])
+    func moveToolResizesWithFreeTransformModifiers(mode: Int) throws {
+        let (session, view, window) = try makeCanvas()
+        let before = try #require(session.activeLayer?.transform)
+        var flags: NSEvent.ModifierFlags = [.control]
+        if mode >= 1 { flags.insert(.shift) }
+        if mode == 2 { flags.insert(.command) }
+        let start = before.point(CGPoint(x: 1, y: 0.5))
+        try drag(session, view, in: window, from: start, to: CGPoint(x: start.x + 25, y: start.y), flags: flags)
+
+        let after = try #require(session.activeLayer?.transform)
+        #expect(session.transformEdit == nil)
+        #expect(abs(after.size.width - (mode == 2 ? 150 : 125)) < 0.0001)
+        #expect(abs(after.size.height - (mode == 2 ? 150 : mode == 1 ? 125 : 100)) < 0.0001)
+        #expect(abs(after.center.y - before.center.y) < 0.0001)
+        if mode == 2 {
+            #expect(near(after.center, before.center))
+        } else {
+            #expect(abs(after.origin.x - before.origin.x) < 0.0001)
+        }
+    }
+
+    @Test func transformContextMenuEnablesIndependentCornerDragging() throws {
+        let (session, view, window) = try makeCanvas()
+        session.transformCommand()
+        let before = try #require(session.transformEdit?.draft)
+        let original = DistortWarp.corners(of: before)
+        let menuEvent = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero,
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1))
+        let menu = try #require(view.menu(for: menuEvent))
+        let index = menu.indexOfItem(withTitle: "Distort")
+        try #require(index >= 0)
+        menu.performActionForItem(at: index)
+        #expect(session.transformEdit?.corners == original)
+
+        let moved = CGPoint(x: original[0].x - 17, y: original[0].y + 24)
+        try drag(session, view, in: window, from: original[0], to: moved)
+        let result = try #require(session.transformEdit?.corners)
+        #expect(near(result[0], moved))
+        #expect(Array(result.dropFirst()) == Array(original.dropFirst()))
+        #expect(session.activeLayer?.transform == before)
+        session.cancelTransform()
+        #expect(session.activeLayer?.transform == before)
+    }
+
+    @Test func enteringDistortWithoutDraggingPreservesOriginalPixels() throws {
+        let (session, _, _) = try makeCanvas()
+        let before = try #require(session.activeLayer?.asset?.image)
+        let undoCount = session.history.undoCount
+        session.transformCommand()
+        session.beginDistort()
+        session.commitTransform()
+        #expect(session.activeLayer?.asset?.image === before)
+        #expect(session.history.undoCount == undoCount)
+    }
+
     @Test func draggingOutsideTheLayerMovesIt() throws {
         let (session, view, window) = try makeCanvas()
         try drag(session, view, in: window, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 40, y: 30), flags: .control)

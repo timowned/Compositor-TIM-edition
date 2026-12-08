@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// The open filter's panel: its settings, Preview, and Cancel / OK.
+/// The open filter’s panel: its settings, Preview, and explicit Cancel / Apply.
 struct FilterSheet: View {
     @Bindable var session: EditorSession
+    var docked = false
     private var edit: FilterEdit? { session.filterEdit }
     private var settings: FilterSettings { edit?.settings ?? FilterSettings() }
     private func update(_ change: (inout FilterSettings) -> Void) {
@@ -17,17 +18,17 @@ struct FilterSheet: View {
     @State private var labelWidth: CGFloat = 60
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: docked ? 12 : 16) {
             switch edit?.kind ?? .gaussianBlur {
             case .curves:
-                CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }))
+                CurvesControls(settings: Binding(get: { settings.curves }, set: { new in update { $0.curves = new } }), docked: docked)
             case .exposure:
                 control("Exposure", \.exposure.exposure, range: ExposureSettings.exposureRange, unit: "", decimals: 2, logarithmic: false)
                 control("Offset", \.exposure.offset, range: ExposureSettings.offsetRange, unit: "", decimals: 4, logarithmic: false)
                 control("Gamma", \.exposure.gamma, range: ExposureSettings.gammaRange, unit: "", decimals: 2, logarithmic: true)
             case .gradientMap:
                 GradientMapControls(settings: Binding(get: { settings.gradientMap }, set: { new in update { $0.gradientMap = new } }),
-                                    pick: { session.openGradientMapColorPicker(highlights: $0) })
+                                    pick: { session.openGradientMapColorPicker(highlights: $0) }, docked: docked)
             case .blackWhite:
                 // Each slider says how bright that family of colors becomes, as Photoshop's do.
                 control("Reds", \.blackWhite.reds, range: BlackWhiteSettings.range, unit: "%", decimals: 0, logarithmic: false, track: .luminance(0))
@@ -44,8 +45,8 @@ struct FilterSheet: View {
                             track: .saturation(settings.blackWhite.tintHue))
                 }
             case .cameraRaw:
-                CameraRawControls(session: session)
-                    .frame(maxHeight: .infinity, alignment: .top)
+                CameraRawControls(session: session, docked: docked)
+                    .frame(maxHeight: docked ? nil : .infinity, alignment: .top)
             case .colorBalance:
                 Text("Shadows").font(.headline)
                 control("Cyan / Red", \.colorBalance.shadowCyanRed, range: ColorBalanceSettings.range, unit: "", decimals: 0, logarithmic: false, track: Self.cyanRedTrack)
@@ -197,69 +198,80 @@ struct FilterSheet: View {
                 Text("Positive straightens lines that bow outward (barrel); negative, lines that bow inward (pincushion).")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if docked {
+                Button("Reset") {
+                    if session.smartFilterEditing != nil { session.resetSmartFilter() }
+                    else { session.separateDockedAdjustmentUndoStep(); update { $0 = FilterSettings() } }
+                }
+            }
+            if !docked && session.smartFilterEditing != nil {
+                Button("Reset") { session.resetSmartFilter() }
+            }
             // Not for an adjustment layer: its eye in the layers panel shows the picture without it.
-            if session.adjustmentOriginal == nil {
+            if (!docked || (session.smartFilterEditing != nil && !isCameraRaw)) && session.adjustmentOriginal == nil {
                 Toggle("Preview", isOn: Binding(get: { edit?.preview ?? true },
                                                 set: { session.updateFilter(settings, preview: $0) }))
             }
             if let error = edit?.previewError {
                 Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            if session.adjustmentOriginal == nil && session.selection != nil {
+            if session.adjustmentOriginal == nil && session.smartFilterEditing == nil && session.selection != nil {
                 Text("Limited to the selection").font(.callout).foregroundStyle(.secondary)
             }
-            Divider()
-            HStack {
-                Button("Cancel") { session.cancelFilter() }.configuredNativeShortcut(.escape)
-                // The utility beside the effect: the layer's own channels, unshifted, as layers for Export As › Channel Pack.
-                // Not on an RGB Split adjustment layer, which has no pixels of its own to split.
-                if edit?.kind == .rgbSplit, session.adjustmentOriginal == nil {
-                    Button("Split to Layers") {
-                        session.cancelFilter()
-                        session.splitChannels()
+            if !docked || (session.smartFilterEditing != nil && !isCameraRaw) {
+                Divider()
+                HStack {
+                    Button("Cancel") { session.cancelFilter() }.configuredNativeShortcut(.escape)
+                    // The utility beside the effect: the layer's own channels, unshifted, as layers for Export As › Channel Pack.
+                    // Not on an RGB Split adjustment layer, which has no pixels of its own to split.
+                    if edit?.kind == .rgbSplit, session.adjustmentOriginal == nil {
+                        Button("Split to Layers") {
+                            session.cancelFilter()
+                            session.splitChannels()
+                        }
+                        .help("Split the layer's original channels into four grayscale layers, Red, Green, Blue and Alpha, for Export As › Channel Pack. Color under fully transparent pixels can't be recovered")
                     }
-                    .help("Split the layer's original channels into four grayscale layers, Red, Green, Blue and Alpha, for Export As › Channel Pack. Color under fully transparent pixels can't be recovered")
+                    Spacer()
+                    // While the preview is being worked out (Remove Background's mask, Content-Aware Fill) OK waits, so
+                    // the panel says what it is waiting for rather than showing a disabled button and nothing else.
+                    // Only the slow filters say so: a quick preview (Dither, a blur) toggling this at every slider step would
+                    // make the panel flicker as it grows and shrinks.
+                    if edit?.committing == true || (edit?.preparing == true && edit?.kind.isAutomatic == true) {
+                        ProgressView().controlSize(.small)
+                        Text(edit?.committing == true ? "Applying…" : "Working…")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if edit?.kind == .volumetricLight, session.preparingDepth {
+                        // The first time only: the depth model is downloading (about 2.6 MB).
+                        ProgressView().controlSize(.small)
+                        Text("Getting depth…").font(.callout).foregroundStyle(.secondary)
+                    } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasSubject(for: edit.hdrPreviewSource ?? edit.previewSource)
+                                || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
+                        // Only the first preview, which finds the subject: relighting it afterwards is quick.
+                        ProgressView().controlSize(.small)
+                        Text("Finding the subject…").font(.callout).foregroundStyle(.secondary)
+                    }
+                    if edit?.kind == .volumetricLight {
+                        Button("Extract Depth") { Task { await session.extractDepth() } }
+                            .help("Close the filter and add the depth the haze goes by as a new layer: white is near, black is far")
+                            .disabled(volumetricWaiting)
+                    }
+                    Button(session.smartFilterEditing != nil ? "Apply" : "OK") { Task { await session.commitFilter() } }
+                        .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
+                        .disabled(edit?.kind.isAutomatic == true && (edit?.preparing == true || edit?.previewError != nil) || volumetricWaiting)
                 }
-                Spacer()
-                // While the preview is being worked out (Remove Background's mask, Content-Aware Fill) OK waits, so
-                // the panel says what it is waiting for rather than showing a disabled button and nothing else.
-                // Only the slow filters say so: a quick preview (Dither, a blur) toggling this at every slider step would
-                // make the panel flicker as it grows and shrinks.
-                if edit?.committing == true || (edit?.preparing == true && edit?.kind.isAutomatic == true) {
-                    ProgressView().controlSize(.small)
-                    Text(edit?.committing == true ? "Applying…" : "Working…")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else if edit?.kind == .volumetricLight, session.preparingDepth {
-                    // The first time only: the depth model is downloading (about 2.6 MB).
-                    ProgressView().controlSize(.small)
-                    Text("Getting depth…").font(.callout).foregroundStyle(.secondary)
-                } else if let edit, edit.preparing, edit.kind == .rimLight && !RimLighting.hasSubject(for: edit.hdrPreviewSource ?? edit.previewSource)
-                            || edit.kind == .volumetricLight && !VolumetricLighting.hasLooked(for: edit.hdrPreviewSource ?? edit.previewSource) {
-                    // Only the first preview, which finds the subject: relighting it afterwards is quick.
-                    ProgressView().controlSize(.small)
-                    Text("Finding the subject…").font(.callout).foregroundStyle(.secondary)
-                }
-                if edit?.kind == .volumetricLight {
-                    Button("Extract Depth") { Task { await session.extractDepth() } }
-                        .help("Close the filter and add the depth the haze goes by as a new layer: white is near, black is far")
-                        .disabled(volumetricWaiting)
-                }
-                Button("OK") { Task { await session.commitFilter() } }
-                    .configuredNativeShortcut(.return).buttonStyle(.borderedProminent)
-                    .disabled(edit?.kind.isAutomatic == true && (edit?.preparing == true || edit?.previewError != nil) || volumetricWaiting)
             }
         }
         .onPreferenceChange(LabelWidthKey.self) { labelWidth = max(60, $0) }
-        .padding(24)
+        .padding(docked ? 12 : 24)
         // Volumetric Light's a little wider: Extract Depth shares the row with Cancel and OK.
-        .frame(width: isCameraRaw ? FloatingPanelController.dockedWidth : edit?.kind == .volumetricLight ? 440 : 380)
-        .frame(maxHeight: isCameraRaw ? .infinity : nil, alignment: .top)
-        .fixedSize(horizontal: false, vertical: !isCameraRaw)
+        .frame(width: docked ? nil : isCameraRaw ? FloatingPanelController.dockedWidth : edit?.kind == .volumetricLight ? 440 : 380)
+        .frame(maxWidth: docked ? .infinity : nil, alignment: .leading)
+        .frame(maxHeight: isCameraRaw && !docked ? .infinity : nil, alignment: .top)
+        .fixedSize(horizontal: false, vertical: !isCameraRaw || docked)
 
         .disabled(edit?.committing == true)
         // Filter colors preview live while the app's color picker is open.
         .onChange(of: session.colorPicker?.color) { _, _ in
-            session.previewGradientMapColor()
             session.previewVignetteColor()
             session.previewRimLightColor()
             session.previewVolumetricLightColor()
@@ -565,14 +577,13 @@ struct FilterSheet: View {
                          unit: String, decimals: Int, logarithmic: Bool, track: CameraRawSliderTrack? = nil) -> some View {
         let step = pow(10, Double(decimals))
         let reset = { update { $0 = Self.resetting(key, in: $0) } }
-        return HStack(spacing: 10) {
-            Text(title).fixedSize()
-                .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
-                .frame(width: labelWidth, alignment: .leading)
-                .onTapGesture(count: 2) { if track != nil { reset() } }
-                .scrubbable(sensitivity: 1 / step,
-                            value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
-                            range: range)
+        let label = Text(title).fixedSize()
+            .background(GeometryReader { Color.clear.preference(key: LabelWidthKey.self, value: $0.size.width) })
+            .onTapGesture(count: 2) { if track != nil { reset() } }
+            .scrubbable(sensitivity: 1 / step,
+                        value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
+                        range: range)
+        let slider = Group {
             if let track {
                 CameraRawSlider(value: settings[keyPath: key], range: range, track: track,
                                 help: "\(title). Double-click to reset.",
@@ -583,10 +594,24 @@ struct FilterSheet: View {
                                       set: { value in update { $0[keyPath: key] = ((logarithmic ? exp(value) : value) * step).rounded() / step } }),
                        in: logarithmic ? log(range.lowerBound)...log(range.upperBound) : range)
             }
-            TextField(title, value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
-                      format: .number.precision(.fractionLength(0...decimals)))
-                .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                .unitSuffix(unit)
+        }
+        let field = TextField(title, value: Binding(get: { settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } }),
+                              format: .number.precision(.fractionLength(0...decimals)))
+            .frame(width: 56).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+            .unitSuffix(unit)
+        return Group {
+            if docked {
+                VStack(spacing: 6) {
+                    HStack { label; Spacer(); field }
+                    slider
+                }
+            } else {
+                HStack(spacing: 10) {
+                    label.frame(width: labelWidth, alignment: .leading)
+                    slider
+                    field
+                }
+            }
         }
     }
 }
@@ -597,6 +622,7 @@ struct GradientMapControls: View {
     @Binding var settings: GradientMapSettings
     /// Opens the color picker on an end: false for Shadows, true for Highlights.
     let pick: (Bool) -> Void
+    var docked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -606,10 +632,11 @@ struct GradientMapControls: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.black.opacity(0.35)) }
                 .accessibilityHidden(true)
-            HStack(spacing: 20) {
+            let swatchLayout = docked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 20))
+            swatchLayout {
                 swatch("Shadows", settings.shadows) { pick(false) }
                 swatch("Highlights", settings.highlights) { pick(true) }
-                Spacer()
+                if !docked { Spacer() }
             }
             Toggle("Reverse", isOn: $settings.reversed)
         }

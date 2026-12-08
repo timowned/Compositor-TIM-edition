@@ -22,10 +22,14 @@ final class ProjectWorkspace {
     private(set) var tabs: [ProjectTab] = []
     private(set) var selectedID: UUID
     var isManaging = false
+    @ObservationIgnored private var clipboardChangeCount: Int?
+    @ObservationIgnored private var clipboardImageData: Data?
+    private var hasClipboardImage = false
     @ObservationIgnored weak var window: NSWindow?
     var current: ProjectTab { tabs.first { $0.id == selectedID } ?? tabs[0] }
     var canSwitch: Bool {
         let s = current.session
+        if s.dockedAdjustmentTitle != nil { return !isManaging && s.canNavigateLayers }
         return !isManaging && s.canStartProjectOperation && s.hueSaturation == nil && s.filterEdit == nil
             && s.gradientEdit == nil && s.pixelMove == nil && s.colorPicker == nil
     }
@@ -35,6 +39,7 @@ final class ProjectWorkspace {
         first.session.skipsInitialClipboardCanvasSize = true
         tabs = [first]; selectedID = first.id
         first.controller.workspace = self
+        refreshClipboardAvailability()
     }
     /// A new tab's name: "Untitled" if no tab shows it, otherwise the lowest "Untitled N" free, as Finder and Safari
     /// number them. Counting up for ever, closing the last tab made Untitled 2, then 3, and on.
@@ -87,6 +92,10 @@ final class ProjectWorkspace {
     }
     func select(_ id: UUID) {
         guard id != selectedID, canSwitch, tabs.contains(where: { $0.id == id }) else { return }
+        if current.session.dockedAdjustmentTitle != nil {
+            current.session.requestAdjustmentNavigation { [weak self] in self?.select(id) }
+            return
+        }
         current.session.commitTransform()
         selectedID = id
         current.controller.window = window
@@ -94,14 +103,64 @@ final class ProjectWorkspace {
     }
     func newCanvas() {
         guard canSwitch else { return }
+        if current.session.dockedAdjustmentTitle != nil {
+            current.session.requestAdjustmentNavigation { [weak self] in self?.newCanvas() }
+            return
+        }
         current.session.commitTransform()
         _ = addTab(reuseEmpty: false)
+    }
+
+    /// Pasteboard changes aren't observable; menu tracking and app activation refresh their dependency.
+    func refreshClipboardAvailability() {
+        let pasteboard = EditorSession.pasteboard
+        guard clipboardChangeCount != pasteboard.changeCount else { return }
+        clipboardChangeCount = pasteboard.changeCount
+        clipboardImageData = ClipboardImage.data(from: pasteboard)
+        hasClipboardImage = clipboardImageData != nil
+    }
+
+    var canOpenFromClipboard: Bool {
+        canSwitch && hasClipboardImage
+    }
+
+    @discardableResult
+    func openFromClipboard(_ pasteboard: NSPasteboard = EditorSession.pasteboard) async -> Bool {
+        guard canSwitch else { return false }
+        let source = current
+        isManaging = true
+        defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return false }
+        let data: Data?
+        if pasteboard === EditorSession.pasteboard {
+            refreshClipboardAvailability()
+            data = clipboardImageData
+        } else { data = ClipboardImage.data(from: pasteboard) }
+        guard let data else { return false }
+        do {
+            let imported = try await ImageImporter.shared.decode(data, name: "Pasted Image")
+            // Publish only a successfully decoded tab, even when the existing tab is still empty.
+            let tab = ProjectTab(name: freeUntitledName)
+            tab.session.insert(imported.asset)
+            tab.session.document?.resolution = imported.resolution
+            tab.controller.workspace = self
+            tab.controller.window = window
+            attach(tab)
+            tabs.append(tab)
+            selectedID = tab.id
+            return true
+        } catch {
+            current.session.importError = error.localizedDescription
+            return false
+        }
     }
     @discardableResult
     func open(_ suppliedURL: URL? = nil) async -> Bool {
         guard canSwitch else { return false }
+        let source = current
         isManaging = true
         defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return false }
         var urls = suppliedURL.map { [$0] } ?? []
         if urls.isEmpty {
             let panel = NSOpenPanel()
@@ -131,14 +190,17 @@ final class ProjectWorkspace {
     }
     func close(_ id: UUID) async {
         guard canSwitch, let tab = tabs.first(where: { $0.id == id }), canClose(tab) else { return }
+        let source = current
         isManaging = true
         defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return }
         tab.controller.window = window
         guard await tab.controller.confirmQuit() else { return }
         removeTab(id)
     }
     func removeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs[index].session.invalidateAdjustmentEditors()
         tabs.remove(at: index)
         if tabs.isEmpty { _ = addTab(reuseEmpty: false) }
         else if selectedID == id { selectedID = tabs[min(index, tabs.count-1)].id }
@@ -169,7 +231,7 @@ final class ProjectWorkspace {
         if session.colorPicker != nil { session.closeColorPicker(commit: false) }
     }
     func confirmQuit() async -> Bool {
-        guard !isManaging, finishTextEditing() else { return false }
+        guard !isManaging, finishTextEditing(), await current.session.prepareForAdjustmentNavigation() else { return false }
         await settlePendingEdits()
         guard canSwitch else { NSSound.beep(); return false }
         isManaging = true; defer { isManaging = false }
@@ -194,7 +256,9 @@ final class ProjectWorkspace {
             if Task.isCancelled { return }
             try? await Task.sleep(for: .milliseconds(30))
         }
+        let source = current
         isManaging = true; defer { isManaging = false }
+        guard await source.session.prepareForAdjustmentNavigation(), current === source else { return }
         for url in urls {
             if url.pathExtension.lowercased() == "comp" { _ = await loadProject(url); continue }
             let tab: ProjectTab
@@ -281,6 +345,8 @@ final class ProjectWorkspace {
                 if copied[i].adjustment != nil { copied[i].maskSourceID = nil; continue }
                 let layerID = copied[i].id
                 copied[i].asset = try await Task.detached(priority: .userInitiated) { try LiveMaskBaker.bake(snapshot, target: layerID) }.value
+                // The baker evaluates the target stack before clipping; the copy keeps that flattened result.
+                copied[i].smartFilters = []
                 if copied[i].gifAnimation != nil {
                     // An omitted live-mask source is baked into the displayed frame; keep that raster result
                     // and its current mask, rather than replacing it with an unclipped frame during playback.
@@ -317,7 +383,7 @@ final class ProjectWorkspace {
                 return ImageLayer(id: mapping[layer.id]!, asset: layer.asset, name: layer.name, isVisible: layer.isVisible,
                     transform: transform, parentID: layer.parentID.flatMap { mapping[$0] }, isGroup: layer.isGroup,
                     opacity: layer.opacity, blendMode: layer.blendMode, mask: mask, maskSourceID: layer.maskSourceID.flatMap { mapping[$0] }, adjustment: layer.adjustment, shape: layer.shape, effects: layer.effects, text: layer.text,
-                    gifAnimation: layer.gifAnimation)
+                    gifAnimation: layer.gifAnimation, smartFilters: layer.smartFilters.map { $0.copy() }, smartFiltersCreated: layer.smartFiltersCreated)
             }
             target.session.isProjectBusy = false
             target.session.beginEdit("Copy Layers from Project")

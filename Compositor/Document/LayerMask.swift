@@ -220,6 +220,10 @@ extension EditorSession {
     /// Layers and folders alike take a mask.
     var canEditMask: Bool { canEditLayers && selectedLayerIDs.count == 1 && activeLayer != nil }
     func selectLayerTarget(_ id: UUID, mask: Bool) {
+        if dockedAdjustmentTitle != nil, id != activeLayerID || mask != isMaskSelected {
+            requestAdjustmentNavigation { [weak self] in self?.selectLayerTarget(id, mask: mask) }
+            return
+        }
         effectSelection = nil
         guard !isProjectBusy, !isImporting, brushStroke == nil else { return }
         resolveGradient()

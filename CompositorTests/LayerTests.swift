@@ -282,6 +282,31 @@ struct LayerTests {
         return (table, coordinator, window)
     }
 
+    @Test func smartFilterChildrenStayWithinLayerRowsAndDeleteIndependently() throws {
+        let session = sessionWithThreeLayers()
+        let layerID = try #require(session.activeLayerID)
+        let layerIndex = try #require(session.document?.layers.firstIndex(where: { $0.id == layerID }))
+        let blur = SmartFilter(adjustment: LayerAdjustment(kind: .gaussianBlur))
+        let sharpen = SmartFilter(adjustment: LayerAdjustment(kind: .sharpen))
+        session.document?.layers[layerIndex].smartFilters = [blur, sharpen]
+        let (table, coordinator, _) = makeLayerTable(session: session)
+        let parentRow = try #require(coordinator.rows.firstIndex(where: { $0.id == layerID }))
+        #expect(coordinator.numberOfRows(in: table) == 3)
+        #expect(coordinator.tableView(table, heightOfRow: parentRow) == 124)
+        session.collapsedSmartFilterLayerIDs.insert(layerID)
+        coordinator.update(table)
+        #expect(coordinator.tableView(table, heightOfRow: parentRow) == 76)
+        session.collapsedSmartFilterLayerIDs.remove(layerID)
+        session.selectSmartFilter(layerID: layerID, filterID: blur.id)
+        coordinator.update(table)
+        #expect(table.selectedRowIndexes.isEmpty)
+        session.deleteKeyPressed()
+        coordinator.update(table)
+        #expect(session.document?.layers.count == 3)
+        #expect(session.activeLayer?.smartFilters.map(\.id) == [sharpen.id])
+        #expect(coordinator.tableView(table, heightOfRow: parentRow) == 100)
+    }
+
     @Test func testContextMenuContainsCoreLayerActions() throws {
         let session = sessionWithThreeLayers()
         let (_, coordinator, _) = makeLayerTable(session: session)

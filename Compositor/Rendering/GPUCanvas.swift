@@ -582,6 +582,11 @@ nonisolated enum GPUAdjustment {
                 .cropped(to: extent)
         }
         switch adjustment.kind {
+        case .cameraRaw: return nil // Camera Raw uses its existing full pipeline on the Core Graphics canvas.
+        case .colorFill:
+            let color = adjustment.colorFill
+            let extent = document.map { CGRect(origin: .zero, size: $0).applying(mapping) } ?? image.extent
+            return CIImage(color: CIColor(red: color.red, green: color.green, blue: color.blue)).cropped(to: extent)
         case .levels:
             guard !adjustment.levels.isIdentity else { return image }
             // Enough entries that stepping between them stays well under one 8-bit level.
@@ -604,7 +609,12 @@ nonisolated enum GPUAdjustment {
             return image.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": dimension, "inputCubeData": cube])
         case .gaussianBlur:
             // Not clamped, as on the Core Graphics canvas: the blur spreads past the pixels' edges.
-            return image.applyingGaussianBlur(sigma: adjustment.gaussianRadius * scale)
+            let blurred = image.applyingGaussianBlur(sigma: adjustment.gaussianRadius * scale)
+            guard adjustment.blurPreserveTransparency == true else { return blurred }
+            return blurred.unpremultiplyingAlpha().settingAlphaOne(in: image.extent)
+                .applyingFilter("CIBlendWithAlphaMask", parameters: [
+                    kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: image,
+                ]).cropped(to: image.extent)
         case .motionBlur:
             // Core Image's angle turns counterclockwise with y up; the frame's y points down.
             return image.applyingFilter("CIMotionBlur", parameters: [

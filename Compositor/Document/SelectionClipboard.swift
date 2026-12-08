@@ -1,5 +1,44 @@
 import AppKit
 import UniformTypeIdentifiers
+import ImageIO
+
+enum CanvasClipboardFormat { case png, jpeg }
+
+/// Prefer original encoded pixels over NSImage's point size or a rendered clipboard preview.
+enum ClipboardImage {
+    static func data(from pasteboard: NSPasteboard) -> Data? {
+        let types: [UTType] = [.png, .tiff, .jpeg, .heic, .heif, .webP, .gif]
+        var hasEncodedImage = false
+        for type in types {
+            if let data = pasteboard.data(forType: .init(type.identifier)) {
+                hasEncodedImage = true
+                if isImage(data) { return data }
+            }
+        }
+        // Don't let AppKit retry damaged or oversized raster data without our size preflight.
+        guard !hasEncodedImage else { return nil }
+        // AppKit can also read older and application-specific image representations.
+        guard let image = NSImage(pasteboard: pasteboard), let data = image.tiffRepresentation,
+              isImage(data) else { return nil }
+        return data
+    }
+
+    private static func isImage(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return false }
+        guard (1...DocumentLimits.maxSide).contains(width), (1...DocumentLimits.maxSide).contains(height),
+              width * height <= DocumentLimits.maxSurfacePixels else { return false }
+        // A header alone isn't enough. Decode a tiny sample from the pixels, not an embedded preview.
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary) != nil
+    }
+}
 
 /// Pixels copied from the canvas, with where they came from so Paste can put them back in place.
 struct PixelClipboard {
@@ -23,6 +62,40 @@ extension EditorSession {
     /// so tests running in parallel processes don't copy over each other's pixels.
     static let pasteboard: NSPasteboard = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
         ? .general : .withUniqueName()
+
+    var canCopyCanvas: Bool {
+        document != nil && canStartProjectOperation && (dockedAdjustmentTitle != nil || (hueSaturation == nil && filterEdit == nil))
+            && gradientEdit == nil && pixelMove == nil && colorPicker == nil && transformEdit == nil
+    }
+
+    /// File-menu copies always take the whole saved-size canvas, independently of the pixel selection.
+    @discardableResult
+    func copyCanvas(_ format: CanvasClipboardFormat, to pasteboard: NSPasteboard = EditorSession.pasteboard) async -> Bool {
+        guard canCopyCanvas, await flushDockedAdjustment(), let snapshot = projectSnapshot() else { return false }
+        isProjectBusy = true
+        defer { isProjectBusy = false }
+        do {
+            let raster = try await ImageExporter.shared.render(snapshot)
+            let data: Data
+            let type: NSPasteboard.PasteboardType
+            switch format {
+            case .png:
+                data = try await ImageExporter.shared.pngData(raster)
+                type = .png
+            case .jpeg:
+                data = try await ImageExporter.shared.jpeg(raster, options: JPEGOptions(quality: 0.9)).data
+                type = .init(UTType.jpeg.identifier)
+            }
+            pasteboard.clearContents()
+            guard pasteboard.setData(data, forType: type) else { throw ExportError.encode }
+            pixelClipboard = nil
+            copiedLayer = nil
+            return true
+        } catch {
+            importError = error.localizedDescription
+            return false
+        }
+    }
 
     /// Whole-pixel bounds of what Copy takes: the selection, or the whole canvas without one.
     /// Path boolean operations leave tiny float noise (59.9999999), so round with a tolerance
@@ -270,7 +343,7 @@ extension EditorSession {
                 isGroup: original.isGroup, opacity: original.opacity, blendMode: original.blendMode,
                 mask: original.mask, maskSourceID: original.maskSourceID.map { mapping[$0] ?? $0 },
                 adjustment: original.adjustment, shape: original.shape, effects: original.effects, text: original.text,
-                gifAnimation: currentGIFAnimation(for: original))
+                gifAnimation: currentGIFAnimation(for: original), smartFilters: original.smartFilters.map { $0.copy() }, smartFiltersCreated: original.smartFiltersCreated)
         }
         document?.layers.insert(contentsOf: copies, at: index + 1)
         for original in originals where collapsedGroupIDs.contains(original.id) {
